@@ -116,6 +116,9 @@ test("CallFlow Android contract syncs assigned leads, calls, dispositions and fo
     assert.equal(delta.data.leads[0].normalizedPhone, "9876543210");
     assert.ok(delta.data.dispositions.length);
     assert.ok(delta.data.nextCursor);
+    const policy = delta.data.appConfiguration.find(item => item.key === "android_update_policy");
+    assert.equal(JSON.parse(policy.value).minimumVersionCode, 46);
+    assert.ok(policy.updatedAt > 0);
     const event = (
       eventUuid,
       entityType,
