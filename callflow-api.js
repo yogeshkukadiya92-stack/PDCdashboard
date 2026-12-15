@@ -718,7 +718,7 @@ export function createCallFlowApi({
             icon: null,
           }),
         ),
-        appConfiguration: [],
+        appConfiguration: [{ key: "android_update_policy", value: JSON.stringify({ minimumVersionCode: 46 }), updatedAt: 1797338885000 }],
         deletedLeadIds: (device.seenLeads || []).filter((x) => !ids.has(x)),
         deletedFollowUpIds: (device.seenFollowups || []).filter(
           (x) => !allFollowups.some((f) => f.id === x),
