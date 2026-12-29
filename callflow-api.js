@@ -2,6 +2,39 @@ import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { phoneKey, istDay, salesReport } from "./crm-domain.js";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
+
+// This endpoint is for the owner server only. A PDC login, Android bearer
+// token or connector header never grants access to the directory.
+function directoryAuthorized(req) {
+  const secret = process.env.CALLFLOW_DIRECTORY_TOKEN?.trim();
+  const supplied = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  return secret?.length >= 32 && supplied &&
+    timingSafeEqual(Buffer.from(hash(secret)), Buffer.from(hash(supplied)));
+}
+
+function directoryUsers(db) {
+  // A successful app login creates a durable device, even before first sync.
+  // Receipts and audit entries survive session expiry and device replacement.
+  // Only server timestamps qualify as activity. A login alone has no timestamp.
+  return db.prepare(`
+    WITH evidence(user_id, seen_at) AS (
+      SELECT json_extract(data, '$.userId'),
+        max(coalesce(json_extract(data, '$.lastSyncAt'), ''),
+            coalesce(json_extract(data, '$.changedAt'), ''))
+      FROM records WHERE kind = 'callflow_devices' AND json_valid(data)
+      UNION ALL SELECT DISTINCT user_id, NULL FROM callflow_sessions
+      UNION ALL SELECT DISTINCT user_id, NULL FROM callflow_receipts
+      UNION ALL SELECT actor_id, max(created_at) FROM audit
+        WHERE action = 'callflow_synced' GROUP BY actor_id
+    )
+    SELECT u.id, u.name, nullif(trim(u.email), '') AS email,
+           NULL AS mobile, u.active,
+           max(strftime('%Y-%m-%dT%H:%M:%fZ', seen_at)) AS lastSeenAt
+    FROM evidence e JOIN users u ON u.id = e.user_id
+    GROUP BY u.id ORDER BY u.id
+  `).all().map((user) => ({ ...user, active: !!user.active }));
+}
+
 const id = (value) => {
   if (typeof value !== "string" || !/^[a-zA-Z0-9_-]{1,120}$/.test(value))
     throw new Error("Invalid record ID.");
@@ -440,6 +473,16 @@ export function createCallFlowApi({
         `${req.headers["x-forwarded-proto"] || "http"}://${req.headers.host}`
     )
       fail("Request origin does not match.", 403);
+    if (route === "user-directory") {
+      if (req.method !== "GET") fail("Method not allowed.", 405);
+      if (!directoryAuthorized(req)) fail("Unauthorized.", 401);
+      try {
+        json({ users: directoryUsers(db) });
+      } catch {
+        fail("CallFlow directory unavailable.", 503);
+      }
+      return true;
+    }
     if (req.headers["x-callflow-connector"] !== "pdc-dashboard")
       fail("Use connector ID pdc-dashboard.", 400);
     db.prepare("DELETE FROM callflow_sessions WHERE refresh_expires<=?").run(

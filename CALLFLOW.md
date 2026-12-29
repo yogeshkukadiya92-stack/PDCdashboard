@@ -23,7 +23,7 @@ For a new compatible installation, Login → CRM connection accepts the same bas
 
 ## Implemented contract
 
-All routes require `X-CallFlow-Connector: pdc-dashboard`. Protected requests also require `Authorization: Bearer <accessToken>`.
+All Android routes require `X-CallFlow-Connector: pdc-dashboard`. Protected requests also require `Authorization: Bearer <accessToken>`.
 
 | Route under the base URL | Access / behavior |
 | --- | --- |
@@ -47,6 +47,12 @@ Calls must belong to an assigned CRM lead. An imported phone call without a lead
 The pull currently returns full snapshots rather than paginated incremental changes; this is suitable for the current small team. Removal tombstones persist across pull retries. Normalized Indian phone formats match the dashboard. Purchase-like mobile statuses become Proposal Sent; only the existing admin purchase-confirmation flow creates a PDC client and confirmed revenue.
 
 Shift attendance, GPS check-in, campaign automation, call recordings, quotas and leaderboard ranking are not implemented by this connector. Unsupported routes return an error; daily target values are zero rather than invented targets. Duration capture depends on the existing Android call permissions/device support. Manual calling and notes continue to work.
+
+## Owner directory
+
+The CallFlow owner backend can read `GET /api/callflow/user-directory` over HTTPS. Set `CALLFLOW_DIRECTORY_TOKEN` on the PDC server to a dedicated random secret of at least 32 characters. Configure the same secret for the PDC connection on the owner backend. Keep it out of browser and mobile builds. The endpoint requires `Authorization: Bearer <directory token>` and does not accept an Android session. Leaving the secret unset disables access.
+
+The read-only list includes each PDC account with an app device, session, sync receipt or sync audit entry, including disabled accounts. It excludes web-only users. Existing device records persist after logout. The last observed sync or availability change is returned when known. PDC stores no account mobile number.
 
 ## Validation
 
