@@ -415,7 +415,7 @@ const server = http.createServer(async (req, res) => {
   const json = (data, status = 200) => {
     res.writeHead(status, {
       "Content-Type": "application/json",
-      "Cache-Control": "no-store",
+      "Cache-Control": p === "/api/callflow/user-directory" ? "private, no-store" : "no-store",
       "X-Content-Type-Options": "nosniff",
     });
     res.end(JSON.stringify(data));
