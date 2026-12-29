@@ -2,7 +2,7 @@ FROM node:24-alpine
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
-COPY server.js crm-domain.js callflow-api.js growth.js calendar.js ./
+COPY server.js crm-domain.js callflow-api.js growth.js calendar.js service-catalog.js ./
 COPY index.html app.js crm.js operations.js calendar-ui.js styles.css crm.css seed-data.js ./
 COPY assets ./assets
 RUN mkdir -p /app/data && chown -R node:node /app
