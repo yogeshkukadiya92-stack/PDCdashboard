@@ -2,7 +2,7 @@
 (() => {
   const salesView = {};
   let salesOverview, selectSalesGroup, selectedLeadIds, monthLeadIds, leadIndex, selectedReportCell;
-  let demoData, demoReports, reportRevision = 0;
+  let reportRevision = 0;
   let state = {
       users: [],
       leads: [],
@@ -130,14 +130,10 @@
     document
       .querySelectorAll(".sync-panel,.form-panel")
       .forEach((el) => (el.hidden = role !== "admin"));
-    document.querySelector("#crmStatus").innerHTML =
-      role === "admin" &&
-      state.clients.length === 0 &&
-      legacyClientBackup().length
-        ? `<div class="crm-notice">Your previous browser has ${legacyClientBackup().length} client records. Export a backup, then import them into the shared database. ${button("migrate", "Back up & import existing clients")}</div>`
-        : "";
+    document.querySelector("#crmStatus").replaceChildren();
   }
   window.resetCRMAccess = () => {
+    lpVersion++; lp=null; lpError="";
     state = null;
     reports = [];
     reportTab = "salespeople";
@@ -179,12 +175,7 @@
         control.innerHTML = options(names, selected);
       }
       const canSeeCRM = canView("crm"), canSeeReports = canView("sales-reports");
-      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js");
-      if (currentUser.role === "admin" && !demoData) {
-        const [fixture, domain] = await Promise.all([import("./sales-demo.js"),import("./crm-domain.js")]);
-        demoData = fixture.createSalesDemo();
-        demoReports = domain;
-      }
+      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js?v=lp2");
       permissions();
       render();
       if (canSeeCRM || canSeeReports) renderCRM();
@@ -212,35 +203,21 @@
       if (wasMonitoring && location.hash === "#view-monitor")
         window.monitorRefresh?.().catch(toast);
       if (currentUser.role !== "finance") await window.operationsRefresh?.(state);
-      if (canView("sales-reports")) await loadReports();
+      if (salesView.source==="lp" && state.lpEnabled) reloadLP().catch(toast);
+      else if (canView("sales-reports")) await loadReports();
     } finally {
       refreshing = false;
     }
   }
   window.crmRefresh = refresh;
-  function setSalesSource(source) {
-    salesView.source = source;
-    salesOverview.setPeriod(salesView,source === "demo" ? "all" : "month");
+  function salesDataset() { return salesView.source==="lp" ? lp : state;
   }
-  function switchSalesSource(source, controlId) {
-    if (currentUser.role !== "admin" || !["demo", "pdc"].includes(source)) return;
-    setSalesSource(source);
-    renderCRM();
-    loadReports().then(() => document.getElementById(controlId)?.focus({preventScroll:true})).catch(toast);
-  }
-  // The live state remains the only input to writes, finance, team and operations.
-  function salesDataset() {
-    return currentUser.role === "admin" && salesView.source === "demo" ? demoData : state;
-  }
-  function openDetailButton(id, demo) {
-    return demo
-      ? `<button class="ghost-button" type="button" data-demo-detail="${e(id)}">Open</button>`
-      : button("detail", "Open", id);
+  function openDetailButton(id) {
+    return button("detail", "Open", id);
   }
   function leadRow(l) {
-    const demo = salesView.source === "demo";
     const {sale, calls, lastCall, salesperson} = leadIndex.get(l.id);
-    const phone = demo ? e(l.phone) : `<a href="tel:${e(l.phone)}">${e(l.phone)}</a>`;
+    const phone = `<a href="tel:${e(l.phone)}">${e(l.phone)}</a>`;
     const follow = l.followUpAt && !closed(l);
     const balance = sale ? sale.amount - sale.received : 0;
     const payment = sale ? `<small>${money(sale.received)} received</small><small class="${balance > 0 ? "crm-overdue" : "crm-paid"}">${!sale.confirmedAt ? "Awaiting approval" : balance > 0 ? money(balance) + " pending" : "Fully paid"}</small>` : "";
@@ -257,12 +234,12 @@
         <small>${e(l.service)} · ${e(l.source)}</small>
         ${activity ? `<small class="sales-contribution">${activity} in this report</small>` : ""}
         ${selectedLeadIds && note ? `<small class="crm-lead-note">${e(note)}</small>` : ""}</td>
-      <td>${e(salesperson)}<small>${e(l.priority || "Warm")} priority</small></td>
+      <td>${e(salesperson)}${salesView.source==="lp" ? "" : `<small>${e(l.priority || "Warm")} priority</small>`}</td>
       <td><span class="crm-stage">${e(l.stage)}</span>
         ${payment || `<small>${calls ? (activity ? "" : calls + (calls === 1 ? " call" : " calls") + " · ") + e(lastCall.outcome) : "No calls yet"}</small>`}</td>
       <td class="${due(l) ? "crm-overdue" : ""}">${follow ? when(l.followUpAt) : "—"}
         ${due(l) ? "<small>Overdue</small>" : ""}${!follow && sale?.confirmedAt ? `<small>Confirmed ${when(sale.confirmedAt)}</small>` : ""}</td>
-      <td><div class="crm-row-actions">${openDetailButton(l.id,demo)}${!demo && !closed(l) ? button("call","Log call",l.id) : ""}</div></td></tr>`;
+      <td><div class="crm-row-actions">${openDetailButton(l.id)}${salesView.source!=="lp" && !closed(l) ? button("call","Log call",l.id) : ""}</div></td></tr>`;
   }
   function indexSalesLeads(data) {
     const names = new Map(data.users.map(u => [u.id, u.name]));
@@ -280,106 +257,68 @@
       if (!entry.lastCall || call.createdAt > entry.lastCall.createdAt) entry.lastCall=call;
     }
   }
-  function mountLP(view) {
-    if (currentUser.role !== "admin" || !canView("crm")) { view.classList.remove("lp-active"); return; }
-    const bar = document.createElement("div");
-    bar.className = "crm-row-actions crm-periods lp-switch";
-    bar.innerHTML = '<button type="button">PDC</button><button type="button">CFL · LP only</button>';
-    const [local,remote] = bar.children;
-    const panel = document.createElement("section");
-    panel.className = "panel crm-panel lp-panel";
-    view.prepend(bar,panel);
-    function select(lp) {
-      view.classList.toggle("lp-active",lp);
-      panel.hidden = !lp;
-      local.setAttribute("aria-pressed",String(!lp));
-      remote.setAttribute("aria-pressed",String(lp));
+  let lp, lpError="", lpVersion=0;
+  function sourceBar() {
+    if (!state.lpEnabled) return "";
+    const active=salesView.source==="lp";
+    return `<div class="crm-row-actions lp-switch">
+      <button type="button" data-crm="source-lp" aria-pressed="${active}">CFL · LP only</button>
+      <button type="button" data-crm="source-pdc" aria-pressed="${!active}">PDC records</button>
+      ${active ? button("reload-lp","Refresh CFL") : ""}
+      ${active ? "<small>Read only · LP leads and calls · Payment and follow-up data unavailable</small>" : ""}
+    </div>`;
+  }
+  function waitingLP(el) {
+    if (salesView.source!=="lp" || lp) return false;
+    el.innerHTML=sourceBar()+`<p role="status">${e(lpError || "Loading CFL leads and calls…")}</p>`;
+    return true;
+  }
+  async function reloadLP() {
+    const version=++lpVersion;
+    lp=null;
+    lpError="";
+    reportRevision++;
+    renderCRM();
+    await loadReports();
+    try {
+      const data=await api("/api/cfl-lp");
+      if (version!==lpVersion || !state?.lpEnabled) return;
+      lp={...data,user:state.user};
+    } catch(err) {
+      if (version!==lpVersion || !state?.lpEnabled) return;
+      lpError=err.message;
     }
-    local.onclick = () => select(false);
-    remote.onclick = async () => {
-      select(true);
-      remote.disabled = true;
-      panel.textContent = "Loading LP leads and calls…";
-      try {
-        const {leads,calls} = await api("/api/cfl-lp");
-        if (!panel.isConnected) return;
-        panel.innerHTML = `<div class="crm-page-heading"><h2>CFL · LP only</h2><button type="button" class="ghost-button">Refresh</button></div>
-          <p>Read only · Only LP workshops · IST dates · CFL CallFlow and imported calls.</p>
-          <div class="crm-filters"><label>Search leads<input type="search" placeholder="Name or mobile"></label>
-          <label>From<input type="date"></label><label>To<input type="date"></label>
-          <label>Show<select><option>Leads</option><option>Calls</option></select></label></div>
-          <div class="lp-results" aria-live="polite"></div>`;
-        panel.querySelector("button").onclick = () => remote.click();
-        const [search,from,to] = panel.querySelectorAll("input");
-        const list = panel.querySelector("select");
-        const results = panel.querySelector(".lp-results");
-        const day = value => {
-          const ms = Date.parse(value);
-          return Number.isFinite(ms) ? new Date(ms+19800000).toISOString().slice(0,10) : "";
-        };
-        const within = value => (!from.value || day(value)>=from.value) && (!to.value || (day(value) && day(value)<=to.value));
-        let limit;
-        function draw(reset=true) {
-          if (reset) limit=50;
-          if (from.value && to.value && from.value>to.value) {
-            results.textContent="Choose an end date on or after the start date.";
-            return;
-          }
-          const q=search.value.trim().toLowerCase();
-          const matched = new Map(leads.filter(l => [l.name,l.phone].join(" ").toLowerCase().includes(q)).map(l=>[l.id,l]));
-          const created = [...matched.values()].filter(l=>within(l.createdAt));
-          const attempts = (calls || []).filter(c=>matched.has(c.leadId) && within(c.startedAt))
-            .sort((a,b)=>Date.parse(b.startedAt)-Date.parse(a.startedAt));
-          const counts = new Map();
-          for (const c of attempts) counts.set(c.leadId,(counts.get(c.leadId)||0)+1);
-          const showCalls = list.value==="Calls";
-          const rows=showCalls ? attempts : created;
-          const headers=showCalls ? ["Lead","Salesperson","Started (IST)","Outcome","Talk time"] : ["Lead","Mobile","Owner","Stage","Created (IST)","Calls in period"];
-          results.innerHTML = metrics([["Leads created",created.length],["Calls",calls ? attempts.length : "—"],
-            ["Connected",calls ? attempts.filter(c=>c.connected).length : "—"],
-            ["Talk time",calls ? duration(attempts.reduce((n,c)=>n+c.duration,0)) : "—"]]) +
-            (calls ? "" : "<p>Call data unavailable in CFL.</p>") +
-            "<p>Lead dates use creation time. Calls include older LP leads called during the period.</p>" +
-            table(headers,rows.slice(0,limit).map(r=>showCalls ?
-              [e(matched.get(r.leadId).name),e(r.actor),when(r.startedAt),e(r.outcome),duration(r.duration)] :
-              [e(r.name),e(r.phone),e(r.owner || "Unassigned"),e(r.stage),day(r.createdAt) || "—",calls ? counts.get(r.id)||0 : "—"])) +
-            (rows.length>limit ? '<button type="button" class="ghost-button">Show more</button>' : "");
-          const more=results.querySelector("button");
-          if (more) more.onclick=()=>{limit+=50;draw(false);};
-        }
-        for (const field of [search,from,to,list]) field.oninput=()=>draw();
-        draw();
-      } catch (err) {
-        panel.textContent = err.message || "CFL data unavailable.";
-      } finally {
-        remote.disabled = false;
-      }
-    };
-    const active=view.classList.contains("lp-active");
-    select(active);
-    if (active) remote.click();
+    renderCRM();
+    await loadReports();
+  }
+  function lpDetail(id) {
+    const l=lp.leads.find(l=>l.id===id);
+    if (!l) return;
+    const calls=lp.calls.filter(c=>c.leadId===id).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
+    const d=document.querySelector("#crmDialog");
+    d.innerHTML=`<div class="crm-dialog-heading"><h3 id="crmDialogTitle">${e(l.name)}</h3>${button("close","Close")}</div>
+      <p>${e(l.phone)} · ${e(leadIndex.get(id)?.salesperson)} · ${e(l.stage)}</p>
+      <h4>CFL · LP call history (${calls.length})</h4>${table(["Time (IST)","Salesperson","Outcome","Talk time"],
+        calls.map(c=>[when(c.createdAt),e(c.actorName),e(c.notes || c.outcome),duration(c.durationSeconds)]))}`;
+    d.showModal();
   }
   function renderCRM() {
     const el = document.querySelector("#view-crm");
-    const hasRecords = !!(state.leads.length || state.calls.length || state.sales.length);
     if (salesView.user !== state.user.id) {
-      setSalesSource(currentUser.role === "admin" && !hasRecords ? "demo" : "pdc");
+      salesView.source = state.lpEnabled ? "lp" : "pdc"; salesOverview.setPeriod(salesView,state.lpEnabled ? "all" : "month");
       salesView.user = state.user.id;
       el.replaceChildren();
       document.querySelector("#view-sales-reports").replaceChildren();
-    } else if (currentUser.role !== "admin" || (hasRecords && !salesView.hadRecords)) {
-      if (salesView.source !== "pdc") setSalesSource("pdc");
     }
-    salesView.hadRecords = hasRecords;
     if (!canView("crm")) {
       el.replaceChildren();
       monthLeadIds = leadIndex = null;
       return;
     }
+    if (waitingLP(el)) return;
     if (el.dataset.source !== salesView.source) el.replaceChildren();
     el.dataset.source = salesView.source;
     const data = salesDataset();
-    const demo = data === demoData;
     indexSalesLeads(data);
     const old = {
       search: document.querySelector("#crmSearch")?.value || "",
@@ -391,13 +330,13 @@
     const isAdmin = currentUser.role === "admin";
     const openLeads = data.leads.filter((l) => !closed(l));
     const unassigned = openLeads.filter((l) => !l.assignedTo).length;
-    const summary = data.leads.length ? `<small>${data.leads.length} total · ${openLeads.length} open · ${data.leads.filter(due).length} overdue${isAdmin ? ` · ${unassigned} unassigned · ${data.sales.filter(s => !s.confirmedAt).length} awaiting approval` : ""}</small>` : "";
+    const summary = data.lp ? `<small>${data.leads.length} LP leads · ${data.calls.length} calls</small>` : data.leads.length ? `<small>${data.leads.length} total · ${openLeads.length} open · ${data.leads.filter(due).length} overdue${isAdmin ? ` · ${unassigned} unassigned · ${data.sales.filter(s => !s.confirmedAt).length} awaiting approval` : ""}</small>` : "";
     const {pending,confirmed} = purchaseQueue();
     document.querySelector("#view-purchases").innerHTML = isAdmin ? pending + confirmed : "";
     el.innerHTML = `<div class="crm-page-heading"><div><h2>1. Sales Overview</h2></div><div class="crm-row-actions">${isAdmin ? button("new-salesperson", "+ Add salesperson") + button("import-leads", "Import leads") : ""}${button("refresh", "Refresh")}${button("new-lead", "+ New Lead", "", "primary-button")}</div></div>
     <section class="panel crm-panel" id="salesOverview" aria-label="Sales overview"></section>
     <section class="panel crm-panel" aria-label="Leads" id="salesLeadList">
-    <div class="crm-page-heading"><h3 id="salesLeadsTitle" tabindex="-1">${demo ? "Demo leads" : "PDC leads"}</h3>${summary}<button type="button" class="ghost-button" id="salesReturn">Back to report</button></div>
+    <div class="crm-page-heading"><h3 id="salesLeadsTitle" tabindex="-1">${data.lp ? "CFL · LP leads" : "PDC leads"}</h3>${summary}<button type="button" class="ghost-button" id="salesReturn">Back to report</button></div>
     <div id="salesSelection" hidden></div>
     <div class="crm-filters"><label>Search leads<input id="crmSearch" type="search" placeholder="Name or mobile number" value="${e(old.search)}"></label>${
       currentUser.role === "admin"
@@ -416,7 +355,7 @@
       ],
       old.follow,
     )}</select></label></div><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Lead</th><th>Salesperson</th><th>Stage</th><th>Next follow-up (IST)</th><th>Actions</th></tr></thead><tbody id="crmLeadRows"></tbody></table></div></section>
-    ${demo ? "" : pending}${!isAdmin && data.sales.some(s => s.confirmedAt) ? confirmed : ""}`;
+    ${data.lp ? "" : pending}${!isAdmin && data.sales.some(s => s.confirmedAt) ? confirmed : ""}`;
     ["crmSearch", "crmOwner", "crmStage", "crmFollow", "crmService"].forEach(
       (id) =>
         document
@@ -431,8 +370,12 @@
       target.focus({preventScroll:true});
       target.scrollIntoView({block:"center",behavior:"instant"});
     };
-    mountLP(el);
-    selectSalesGroup = salesOverview.mountSalesOverview(el.querySelector("#salesOverview"), data, salesView, showSalesGroup, switchSalesSource);
+    if (data.lp) {
+      el.querySelector(".crm-page-heading .crm-row-actions").remove();
+      el.querySelector("#crmFollow").parentElement.remove();
+    }
+    el.insertAdjacentHTML("afterbegin",sourceBar());
+    selectSalesGroup = salesOverview.mountSalesOverview(el.querySelector("#salesOverview"), data, salesView, showSalesGroup);
   }
   function showSalesGroup(label, ids, move, statuses, drill, monthIds) {
     const selected = document.querySelector("#salesSelection");
@@ -441,7 +384,7 @@
     monthLeadIds = monthIds ? new Set(monthIds) : null;
     selectedReportCell = drill;
     const title = panel.querySelector("#salesLeadsTitle");
-    const heading = salesView.source === "demo" ? "Demo leads" : "PDC leads";
+    const heading = salesView.source==="lp" ? "CFL · LP leads" : "PDC leads";
     title.textContent = monthLeadIds ? heading + " · " + salesOverview.monthLabel(salesView.month) : heading;
     selected.hidden = !selectedLeadIds;
     panel.querySelector(".crm-page-heading small")?.toggleAttribute("hidden",!!selectedLeadIds || !!monthLeadIds);
@@ -474,7 +417,7 @@
       person = document.querySelector("#crmOwner")?.value || "",
       service = document.querySelector("#crmService").value,
       stage = document.querySelector("#crmStage").value,
-      follow = document.querySelector("#crmFollow").value;
+      follow = document.querySelector("#crmFollow")?.value;
     const data = salesDataset();
     // Activity can include older leads. Clear returns to just this month's new leads.
     const visibleIds = selectedLeadIds || monthLeadIds;
@@ -518,7 +461,7 @@
       assignedTo: currentUser.role === "salesperson" ? currentUser.id : "",
     };
     modal(
-      id ? "Edit lead" : salesView.source === "demo" ? "New lead in PDC CRM" : "New lead",
+      id ? "Edit lead" : "New lead",
       `<div class="crm-form-grid">${fields("Name", input("name", l.name, "text", 'required maxlength="120"'))}${fields("Mobile number", input("phone", l.phone, "tel", "required"))}${fields("City", input("city", l.city))}${fields(
         "Service of interest",
         select(
@@ -614,45 +557,12 @@
     d.innerHTML = `<div class="crm-dialog-heading"><div><h3 id="crmDialogTitle">${e(l.name)}</h3><a href="tel:${e(l.phone)}">${e(l.phone)}</a></div>${button("close", "Close")}</div><dl class="crm-detail-grid"><div><dt>Salesperson</dt><dd>${e(owner(l.assignedTo))}</dd></div><div><dt>Stage</dt><dd>${e(l.stage)}</dd></div><div><dt>Source</dt><dd>${e(l.source)}</dd></div><div><dt>Service</dt><dd>${e(l.service)}</dd></div><div><dt>City</dt><dd>${e(l.city) || "—"}</dd></div><div><dt>Next follow-up (IST)</dt><dd>${when(l.followUpAt)}</dd></div></dl>${l.notes ? `<p>${e(l.notes)}</p>` : ""}${l.sourceDetails ? `<p><strong>Campaign / source details:</strong> ${e(l.sourceDetails)}</p>` : ""}${l.reason ? `<p><strong>Reason:</strong> ${e(l.reason)}</p>` : ""}<div class="crm-row-actions">${button("add-note", "Add activity note", id)}${canView("operations") ? `<button type="button" class="ghost-button" data-ops="message" data-id="${e(id)}">WhatsApp follow-up</button>` : ""}${l.stage !== "Purchased" ? button("edit-lead", "Edit lead", id) : ""}${!closed(l) ? button("call", "Log call", id) : ""}${!sale && !closed(l) ? button("sale", "Record purchase", id, "primary-button") : ""}</div>${sale ? `<section class="crm-purchase"><h4>${sale.confirmedAt ? "Confirmed purchase" : "Payment confirmation pending"}</h4><p>${e(sale.plan)} · ${sale.months} months · ${e(sale.nutritionist || sale.deliveryOwner || "No delivery leader assigned")}</p><p>Service: ${money(sale.amount)} · Received: ${money(sale.received)} · Pending: ${money(sale.amount - sale.received)}</p>${!sale.confirmedAt && currentUser.role === "admin" ? button("confirm-sale", "Confirm purchase", id, "primary-button") + button("cancel-sale", "Cancel pending purchase", id) : ""}${sale.confirmedAt && !sale.clientId && currentUser.role === "admin" && sale.received < sale.amount ? button("add-payment", "Record payment", id) : ""}</section>` : ""}${activityTimeline(id)}<h4>Call history (${calls.length}) · ${duration(calls.reduce((n, c) => n + (c.durationSeconds || 0), 0))} total</h4><div class="crm-timeline">${calls.map((c) => `<article><strong>${e(c.outcome)}</strong><small>Stage: ${e(c.stage || "—")} · Duration: ${c.durationSeconds == null ? "Not recorded" : duration(c.durationSeconds)}</small><small>${when(c.createdAt)} · ${e(c.actorName)}</small><p>${e(c.notes)}</p>${canView("operations") ? `<button type="button" class="ghost-button" data-ops="insight" data-id="${e(c.id)}">Recording & summary</button>` : ""}${c.summary ? `<p><strong>AI summary — review for accuracy:</strong> ${e(c.summary)}</p>` : ""}${c.reason ? `<p><strong>Reason:</strong> ${e(c.reason)}</p>` : ""}${c.followUpAt ? `<small>Next follow-up: ${when(c.followUpAt)}</small>` : ""}</article>`).join("") || "<p>No calls logged yet.</p>"}</div>`;
     d.showModal();
   }
-  function demoLeadDetail(id) {
-    if (!demoData || salesDataset() !== demoData) return;
-    const lead = demoData.leads.find(l => l.id === id);
-    if (!lead) return;
-    const {salesperson, sale} = leadIndex.get(id);
-    const calls = demoData.calls.filter(c => c.leadId === id);
-    const events = [
-      ...demoData.activities.filter(a => a.leadId === id),
-      ...calls.map(c=>({
-        ...c, type:c.outcome + (c.durationSeconds ? " · " + duration(c.durationSeconds) : ""), text:c.notes,
-      })),
-    ].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
-    const summary = [
-      ["Lead status",salesOverview.leadStatusName(lead,sale,calls)],["Salesperson",salesperson],
-      ["Product",lead.service],["Source",lead.source],
-      ["Created (IST)",when(lead.createdAt)],["Next follow-up (IST)",when(lead.followUpAt)],
-    ];
-    const dialog = document.querySelector("#crmDialog");
-    dialog.innerHTML = `<div class="crm-dialog-heading">
-      <div><small class="demo-caption">Demo lead · Read only</small>
-        <h3 id="crmDialogTitle">${e(lead.name)}</h3>
-        <small>${e(lead.phone)} · ${e(lead.city)}</small></div>${button("close","Close")}</div>
-      <dl class="crm-detail-grid">${summary.map(([label,value])=>`<div><dt>${label}</dt><dd>${e(value)}</dd></div>`).join("")}</dl>
-      ${sale ? `<section class="demo-balances">${[["Booked",sale.amount],["Received",sale.received],["Pending",sale.amount-sale.received]]
-        .map(([name,amount])=>`<div><small>${name}</small><strong>${money(amount)}</strong></div>`).join("")}</section>` : ""}
-      <h4>Notes</h4><p>${e(lead.notes)} ${e(lead.reason)}</p>
-      <h4>Calls & activity</h4><div class="crm-timeline">${events.map(event=>
-        `<article><strong>${e(event.type.replace("followup_", "Follow-up ").replaceAll("_"," "))}</strong>
-          <small>${when(event.createdAt)} · ${e(event.actorName)}</small><p>${e(event.text)}</p></article>`
-      ).join("")}</div>`;
-    dialog.showModal();
-    dialog.scrollTop = 0;
-  }
   async function loadReports(range) {
     if (!canView("sales-reports")) return;
     const revision = ++reportRevision;
     const view = document.querySelector("#view-sales-reports");
+    if (waitingLP(view)) return;
     const data = salesDataset();
-    const demo = data === demoData;
     if (view.dataset.source !== salesView.source) {
       view.replaceChildren();
       view.dataset.source = salesView.source;
@@ -668,10 +578,11 @@
       serviceId = document.querySelector("#reportService")?.value || "",
       source = document.querySelector("#reportSource")?.value || "";
     const filters = {from,to,salesperson:person,serviceId,source};
-    if (demo) {
-      const {users,leads,calls,sales,services,activities} = data;
-      reports = demoReports.salesReport(users,leads,calls,sales,filters);
-      analytics = demoReports.analyticsReport(users,leads,calls,sales,services,filters,activities);
+    if (data.lp) {
+      const {salesReport,analyticsReport} = await import("./crm-domain.js");
+      if (revision!==reportRevision || data!==lp) return;
+      reports=salesReport(data.users,data.leads,data.calls,[],filters);
+      analytics=analyticsReport(data.users,data.leads,data.calls,[],data.services,filters);
     } else {
       const query = new URLSearchParams(filters);
       const result = await Promise.all([
@@ -681,10 +592,6 @@
       if (revision !== reportRevision || !currentUser || currentUser.id !== data.user.id) return;
       [reports,analytics] = result;
     }
-    const datasetSelect = currentUser.role === "admin" ?
-      `<select id="reportMode" aria-label="Sales report data">${options([
-        {id:"pdc",name:"PDC CRM"},{id:"demo",name:"Demo leads"},
-      ],salesView.source)}</select>` : "";
     const t = analytics.totals;
     // The reports API returns all-date workload. Monthly uses the same lead IDs as
     // Complete Lead Status, narrowed further by the detailed report filters.
@@ -704,7 +611,10 @@
       }
       for (const row of reports) row.due = dueByOwner.get(row.id) || 0;
     }
-    const summary = metrics([
+    const summary = metrics(data.lp ? [
+      ["Leads created", t.leads],["Call attempts",t.attempts],["Connected calls",t.connected],
+      ["Talk time recorded", duration(t.talkTimeSeconds)]
+    ] : [
       ["Call attempts", t.attempts],
       ["Confirmed purchases", t.confirmed],
       ["Unique confirmed people", t.people],
@@ -715,7 +625,7 @@
       ["Talk time recorded", duration(t.talkTimeSeconds)],
     ]);
     view.innerHTML =
-      `<div class="crm-page-heading"><div><h2>Sales reports${month ? " · " + salesOverview.monthLabel(month) : ""}</h2><p>${month ? t.leads + " new leads" : "Current workload"} · ${t.unworked} open leads without calls · ${t.overdue} overdue follow-ups</p></div><div class="crm-row-actions">${datasetSelect}${button("analytics-export", "Export current table")}</div></div>${summary}
+      `<div class="crm-page-heading"><div><h2>Sales reports${month ? " · " + salesOverview.monthLabel(month) : ""}</h2><p>${month ? t.leads + " new leads" : "Current workload"} · ${t.unworked} open leads without calls · ${data.lp ? "LP workshops only" : t.overdue+" overdue follow-ups"}</p></div><div class="crm-row-actions">${button("analytics-export", "Export current table")}</div></div>${summary}
       <section class="panel crm-panel"><div class="crm-row-actions crm-periods">${button("period-today", "Today")}${button("period-week", "This week")}${button("period-month", "This month")}${button("period-all", "All time")}
         <label class="sales-month-field">Monthly ${salesOverview.monthInput("reportMonth",month)}</label></div>
       <div class="crm-filters"><label>From<input id="reportFrom" type="date" value="${e(from)}"></label><label>To<input id="reportTo" type="date" value="${e(to)}"></label>${
@@ -745,8 +655,7 @@
       <details class="crm-help"><summary>How the report is calculated</summary>
       <p>Dates use IST. Leads use creation dates, calls use call dates and purchases use confirmation dates. ${month ? "Workload counts leads created in the selected month." : "Current workload includes all dates."} Two services bought by one person count as two purchases and one buyer. Collections show the current balance for purchases in the selected period.</p>
       <p>Talk time excludes calls without a recorded duration. Lead conversion uses leads created in the period. Call conversion uses distinct connected leads. Admin calls appear in service and source totals and the call log. The salesperson table covers salespeople only.</p></details></section>`;
-    view.querySelector("#reportMode")?.addEventListener("change",event=>switchSalesSource(event.target.value,"reportMode"));
-    mountLP(view);
+    view.insertAdjacentHTML("afterbegin",sourceBar());
     salesOverview.bindMonthInput(view.querySelector("#reportMonth"),salesView,() => {
       renderCRM();
       loadReports(salesOverview.dateRange(salesView.period,salesView.month))
@@ -755,6 +664,12 @@
     renderReportTable(data);
   }
   function reportData() {
+    const result=fullReportData();
+    if (salesView.source!=="lp") return result;
+    const keep=result.headers.map((h,i)=>/payment|paid|revenue|received|amount|pending|purchase|conversion|follow-up|service value|confirmed|buyers|activities|priority|unique people/i.test(h) ? -1 : i).filter(i=>i>=0);
+    return {...result,headers:keep.map(i=>result.headers[i]),rows:result.rows.map(row=>keep.map(i=>row[i]))};
+  }
+  function fullReportData() {
     if (reportTab === "salespeople")
       return {
         headers: [
@@ -901,7 +816,7 @@
             ids
               ? [
                   ids[i] && leadIds.has(ids[i])
-                    ? openDetailButton(ids[i],data === demoData)
+                    ? openDetailButton(ids[i])
                     : "—",
                 ]
               : [],
@@ -1460,8 +1375,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   document.addEventListener("click", async (event) => {
-    const demoButton = event.target.closest("[data-demo-detail]");
-    if (demoButton) return demoLeadDetail(demoButton.dataset.demoDetail);
     const target = event.target.closest("[data-crm]");
     if (!target) return;
     event.preventDefault();
@@ -1497,7 +1410,20 @@
       if (action === "edit-lead") leadForm(id);
       if (action === "call") callForm(id);
       if (action === "sale") saleForm(id);
-      if (action === "detail") detail(id);
+      if (action === "detail") salesView.source==="lp" ? lpDetail(id) : detail(id);
+      if (action==="reload-lp" || action==="source-lp" || action==="source-pdc") {
+        if (!state.lpEnabled) return;
+        if (action==="reload-lp") return await reloadLP();
+        const source=action==="source-lp" ? "lp" : "pdc";
+        if (source===salesView.source) return;
+        salesView.source=source;
+        salesOverview.setPeriod(salesView,source==="lp" ? "all" : "month");
+        reportTab="salespeople";
+        if (source==="lp") return await reloadLP();
+        lpVersion++;
+        renderCRM();
+        await loadReports();
+      }
       if (action === "refresh") await refresh();
       if (action === "new-service") serviceForm();
       if (action === "edit-service") serviceForm(id);
@@ -1508,7 +1434,7 @@
       }
       if (action === "analytics-export") {
         const { headers, rows } = reportData();
-        exportCSV(headers, rows, `pdc-${salesView.source === "demo" ? "demo-" : ""}${reportTab}-${salesView.month || today()}.csv`);
+        exportCSV(headers, rows, `pdc-${reportTab}-${salesView.month || today()}.csv`);
       }
       if (action === "add-note")
         modal(
@@ -1567,7 +1493,7 @@
         await loadReports(salesOverview.dateRange(period));
       }
       if (action === "report-refresh") {
-        if (salesView.source !== "demo") state = await api("/api/state");
+        if (salesView.source!=="lp") state = await api("/api/state");
         const from = document.querySelector("#reportFrom").value;
         const to = document.querySelector("#reportTo").value;
         if (to && from > to) throw new Error("From date must be before To date.");
@@ -1688,20 +1614,6 @@
           `pdc-crm-backup-${today()}.json`,
           "application/json",
         );
-      if (action === "migrate") {
-        const old = legacyClientBackup();
-        download(
-          JSON.stringify(old, null, 2),
-          `pdc-browser-backup-${today()}.json`,
-          "application/json",
-        );
-        await api("/api/clients/migrate", {
-          method: "POST",
-          body: JSON.stringify({ clients: old }),
-        });
-        await refresh();
-        showToast("Existing clients imported. Browser backup preserved.");
-      }
       if (action === "report-export") {
         const escape = (v) =>
           `"${String(v)

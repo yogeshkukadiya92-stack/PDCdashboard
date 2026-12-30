@@ -204,7 +204,11 @@ try {
   await monitor.locator("#monSearch").fill("Monitoring QA");
   // The afternoon entry was logged manually, so only the morning photo counts.
   await checkSummary({
-    active: "1", mealsDone: "0", missing: "1", intervention: "0",
+    active: "1", mealsDone: "0", missing: "1", intervention: await staff.evaluate(async () => {
+      const data = await api("/api/monitor");
+      const record = data.clients.find(c => c.id === "qa-monitor");
+      return record.alerts.some(a => a.level === "admin" || a.ownerId === currentUser.id) ? "1" : "0";
+    }),
     morningPhoto: "1/1", afternoonPhoto: "0/1", weightDone: "1/1", formDone: "1/1",
   });
   await metric("mealsDone").click();

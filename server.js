@@ -1,4 +1,4 @@
-import {readLP} from "./cfl-lp.js";
+import {readLP,lpReports} from "./cfl-lp.js";
 import { createMonitoring } from "./monitoring-api.js";
 import { can, effectivePages, pageCatalog, validatePages } from "./access-policy.js";
 import { createMonitorReports } from "./monitor-reports.js";
@@ -409,7 +409,7 @@ function snapshot(u) {
   const team = salesPage ? growth.memberIds(u) : new Set();
   return {
     user: loginUser(u),
-    ...(u.role === "admin" ? { pageCatalog } : {}),
+    ...(u.role === "admin" ? { pageCatalog, lpEnabled: Boolean(process.env.CFL_LP_DATABASE_URL) } : {}),
     users: u.role === "admin" ? teamRoster() : db
       .prepare("SELECT * FROM users")
       .all()
@@ -452,7 +452,6 @@ const staticFiles = new Set([
   "crm.js",
   "sales-overview.js",
   "sales-summary.js",
-  "sales-demo.js",
   "crm-domain.js",
   "styles.css",
   "crm.css",
@@ -679,7 +678,7 @@ const server = http.createServer(async (req, res) => {
         requirePage(u,"crm");
         if (!process.env.CFL_LP_DATABASE_URL) fail("CFL LP connection is not configured.", 503);
         try {
-          return json(await readLP());
+          return json(lpReports(await readLP()));
         } catch {
           fail("CFL LP feed unavailable. Check the read-only connection.", 503);
         }

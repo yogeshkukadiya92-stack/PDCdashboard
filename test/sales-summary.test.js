@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { salesMonthRange, salesSummary } from "../sales-summary.js";
-import { createSalesDemo } from "../sales-demo.js";
+import { createSalesDemo } from "./sales-demo.js";
 
 const today = { from: "2026-12-30", to: "2026-12-30", now: new Date("2026-12-30T12:00:00+05:30") };
 const start = "2026-12-29T18:30:00Z", end = "2026-12-30T18:29:59.999Z";

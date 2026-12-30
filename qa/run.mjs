@@ -29,6 +29,7 @@ try {
     server.once("exit", (code) => reject(new Error(`Server exited ${code}`)));
   });
   for (const script of [
+    "lp-flow.mjs",
     "admin-flow.mjs",
     "roles-flow.mjs",
     "admin-controls.mjs",

@@ -99,11 +99,7 @@ The dashboard now runs a Node.js 24+ server with a shared SQLite database. Brows
 
 ### Sales overview
 
-Open **Sales & CRM → CRM** for lead status, calling, follow-ups and payments. When the CRM is empty, admins see **Demo leads** for all dates. This read-only dataset contains 147 fictional leads with masked phones, 110 calls, 35 completed follow-ups and 15 purchases. All figures come from these records. Dates are relative to the day the demo loads. No demo records enter the live database, payment ledger or client list. CFL is not connected.
-
-Try **Complete Lead Status → Converted – Payment Pending → Sneha Patel → Open**. Seven leads have an outstanding balance. Sneha's ₹15,000 booking has ₹11,500 received and ₹3,500 pending. Her detail view includes the enquiry, call attempts, completed follow-up and purchase. Change the status above the list to compare other groups, or use **Back to report** to return to the selected figure.
-
-The admin data selector switches **CRM** and **Sales Reports** together. Adding the first real lead switches to **PDC CRM**. Staff accounts use their authorized PDC records. New leads and imports always go to PDC. When exporting the current table from demo reports, the filename includes `demo` and only fictional data is exported.
+When the CFL connection is configured, admins open Sales & CRM on the live LP dataset. CRM, Sales Reports and exports share the same read-only snapshot. Refresh CFL reloads it. PDC records opens the separate local workspace for adding leads, logging calls and recording purchases. Staff accounts retain their assigned PDC records.
 
 Select **Monthly** in the CRM period menu and pick a month and year. The selection carries over to **Sales Reports**, where you can also change it. Past months include every day of the month. The current month runs through today in IST. **Complete Lead Status**, overdue follow-ups and the default lead list show the current state of leads created that month. The other CRM presets, including **This month**, retain the full current workload.
 
@@ -184,3 +180,9 @@ Incoming leads are supported through manual entry and CSV. Live Instagram/WhatsA
 ## Sales operations
 
 See [Operations guide](docs/OPERATIONS-GUIDE.md) for Excel import, automatic assignment, team leaders, targets, follow-up escalation, delivery, renewals, commission and connection setup. Runtime dependencies now install with `npm ci --omit=dev`; Docker installs these from the lockfile. External messaging and AI remain disconnected until configured.
+
+### CFL LP reader
+
+In the CFL PostgreSQL database that stores leads and CallFlow records in public.app_state, apply [docs/cfl-lp.sql](docs/cfl-lp.sql) as the table owner. Provision a dedicated login with CONNECT on the database, USAGE on public and SELECT on public.pdc_lp_feed only. Verify that the login cannot read app_state. Store its private network connection string in the PDC server secret CFL_LP_DATABASE_URL. Never use the CFL application owner login. Redeploy PDC after configuring the secret.
+
+Admins can open CFL · LP only in CRM or Sales reports. Each open or Refresh reads one current snapshot. No CFL data is written to PDC tables. The view excludes multi-tag leads, ambiguous IDs and unmatched calls. The exclusive LP workshop scope is evaluated at read time, so removing LP also removes the associated call history from the view. The call count covers retained CallFlow and imported call records, not notes or payment data. Compare the same IST range against CFL before relying on live totals.

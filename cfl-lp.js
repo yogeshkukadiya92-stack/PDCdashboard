@@ -32,3 +32,26 @@ export function lpDataset({leads, calls, available}) {
   }
   return {leads:[...byId.values()],calls:available ? [...log.values()] : null};
 }
+
+// Keep external records out of the writable PDC tables and local account roster.
+export function lpReports(feed) {
+  if (!feed.calls) throw new Error("Missing call history");
+  const people = new Map();
+  function person(name) {
+    const display = name?.trim() || "Unassigned";
+    const id = "lp:" + display.toLowerCase();
+    people.set(id,{id,name:display,role:"salesperson",active:true});
+    return id;
+  }
+  const stages = {"New Leads":"New",Contacted:"Connected",Qualified:"Interested",Proposal:"Proposal Sent",Won:"Purchased",Lost:"Not Interested"};
+  const leads = feed.leads.map(l=>({
+    id:l.id, name:l.name || "Unnamed lead",phone:l.phone || "",assignedTo:person(l.owner),
+    createdAt:l.createdAt,stage:stages[l.stage] || l.stage || "New",source:"CFL",service:"LP",serviceId:"lp"
+  }));
+  const calls = feed.calls.map(c=>({
+    actorId:person(c.actor),actorName:c.actor || "Unassigned",leadId:c.leadId,
+    createdAt:c.startedAt,durationSeconds:c.duration,notes:c.outcome || "",
+    outcome:c.connected ? "Connected" : ({"NO_ANSWER":"No Answer","SWITCHED_OFF":"Switched Off","WRONG_NUMBER":"Invalid Number"}[c.outcome] || "Not connected")
+  }));
+  return {leads,calls,users:[...people.values()],services:[{id:"lp",name:"LP"}],sales:[],activities:[],lp:true};
+}

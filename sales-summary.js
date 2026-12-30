@@ -1,4 +1,4 @@
-// Aggregate one dataset at a time, either the staff member's PDC records or the demo.
+// Aggregate one authorized dataset at a time.
 const closed = new Set(["Purchased", "Not Interested", "Invalid Number"]);
 const contacted = new Set(["Connected", "Interested", "Proposal Sent", "Purchased", "Not Interested"]);
 const ids = rows => [...new Set(rows.map(row => row.leadId))];

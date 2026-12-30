@@ -1,6 +1,4 @@
-const storageKey = "pdc-dashboard-clients-v7";
 const sheetUrlStorageKey = "pdc-dashboard-sheet-web-app-url";
-const seedVersionStorageKey = "pdc-dashboard-seed-version";
 const authStorageKey = "pdc-dashboard-authenticated";
 const authSessionKey = "pdc-dashboard-session-authenticated";
 let currentUser = null;
@@ -29,63 +27,6 @@ function normalizeNutritionist(value) {
   return String(value).trim();
 }
 
-const fallbackSeedClients = [
-  {
-    id: createId(),
-    name: "Riya Sharma",
-    phone: "9876543210",
-    planMonths: 3,
-    serviceAmount: 15000,
-    receivedAmount: 9000,
-    paymentMode: "UPI",
-    startDate: "2026-06-01",
-    endDate: "2026-08-31",
-    meetingDate: "2026-06-08",
-    followUpDate: "",
-    status: "Active",
-    notes: "Weight loss plan, monthly progress review.",
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: createId(),
-    name: "Amit Patel",
-    phone: "9123456780",
-    planMonths: 6,
-    serviceAmount: 24000,
-    receivedAmount: 24000,
-    paymentMode: "Online",
-    startDate: "2026-05-15",
-    endDate: "2026-11-14",
-    meetingDate: "2026-06-15",
-    followUpDate: "",
-    status: "Active",
-    notes: "Diabetes-friendly meal counselling.",
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: createId(),
-    name: "Neha Verma",
-    phone: "9988776655",
-    planMonths: 1,
-    serviceAmount: 6000,
-    receivedAmount: 3000,
-    paymentMode: "Cash",
-    startDate: "2026-05-20",
-    endDate: "2026-06-19",
-    meetingDate: "2026-06-04",
-    followUpDate: "",
-    status: "Active",
-    notes: "Follow-up for diet compliance.",
-    createdAt: new Date().toISOString(),
-  },
-];
-
-const importedSeedClients = Array.isArray(window.__PDC_IMPORTED_CLIENTS__)
-  ? window.__PDC_IMPORTED_CLIENTS__
-  : [];
-const importedSeedVersion = window.__PDC_IMPORTED_CLIENTS_VERSION__ || "";
-const seedClients =
-  importedSeedClients.length > 0 ? importedSeedClients : fallbackSeedClients;
 
 let clients = [];
 let selectedClientId = clients[0]?.id || "";
@@ -274,16 +215,6 @@ function handleForgotPassword() {
   showToast("Please contact the PDC admin to reset your dashboard password.");
 }
 
-function legacyClientBackup() {
-  const saved = localStorage.getItem(storageKey);
-  if (!saved) return [];
-  try {
-    const data = JSON.parse(saved);
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
-}
 function mergeClientLists(existingClients, incomingClients) {
   const byIdentity = new Map(existingClients.map(client => [client.id, client]));
   const identityFor = (client) => {

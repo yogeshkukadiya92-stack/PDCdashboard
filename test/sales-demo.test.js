@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSalesDemo } from "../sales-demo.js";
+import { createSalesDemo } from "./sales-demo.js";
 import { salesSummary } from "../sales-summary.js";
 import { analyticsReport, istDay } from "../crm-domain.js";
 

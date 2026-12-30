@@ -130,8 +130,9 @@ function cell(key,value) {
   return format(key,value);
 }
 
-function statusList(rows,active) {
-  return `<div id="salesStatuses">${statusTypes.map(([key,label,help])=>{
+function statusList(rows,active,lp) {
+  return `<div id="salesStatuses">${statusTypes.filter(([key])=>!lp || key!=="fullyPaid").map(([key,label,help])=>{
+    if (lp && key==="paymentPending") { label="Won"; help="Won in CFL. Payment details unavailable."; }
     const row=rows.find(item=>item.key===key);
     const count=row.ids.length;
     const selected=active===key;
@@ -151,9 +152,9 @@ function reportTable(id,section,headings,body,footer="") {
       <tbody>${body}</tbody>${footer}
     </table></div>`;
 }
-function performanceTable(people,renderCell) {
+function performanceTable(people,renderCell,lp) {
   if (!people.length) return '<p class="sales-empty">No salesperson activity yet.</p>';
-  const body=performanceRows.map(([key,label])=>
+  const body=(lp ? performanceRows.slice(0,4) : performanceRows).map(([key,label])=>
     `<tr><th scope="row">${label}</th>${people.map((person,index)=>
       renderCell("people",index,person,key,label)
     ).join("")}</tr>`
@@ -177,7 +178,7 @@ function businessTable(report,kind,renderCell) {
     amountReceived:report.amountReceived,pendingPayment:report.pendingPayment};
   return reportTable("salesProducts","productBusiness",headings,body,`<tfoot>${tr(totals,null)}</tfoot>`);
 }
-function breakdownPanels(report,active,drills,month) {
+function breakdownPanels(report,active,drills,month,lp) {
   const {status,people,drilldowns}=report.breakdown;
   function renderCell(kind,index,row,key,metric) {
     const value=row[key];
@@ -196,12 +197,12 @@ function breakdownPanels(report,active,drills,month) {
       aria-controls="crmLeadRows" aria-pressed="false">${shown}</button></td>`;
   }
   const panels={
-    leadStatus:statusList(status,active),
-    salespersonPerformance:performanceTable(people,renderCell),
+    leadStatus:statusList(status,active,lp),
+    salespersonPerformance:performanceTable(people,renderCell,lp),
     productBusiness:businessTable(report,"products",renderCell),
     leadSources:businessTable(report,"sources",renderCell),
   };
-  return `<div class="sales-details">${Object.entries(panels).map(([id,html])=>
+  return `<div class="sales-details">${Object.entries(panels).filter(([id])=>!lp || ["leadStatus","salespersonPerformance"].includes(id)).map(([id,html])=>
     `<section id="${id}" class="sales-report" aria-labelledby="${id}Title">
       <h3 id="${id}Title" tabindex="-1">${reportNames[id]}${month ? `<small>${month}</small>` : ""}</h3>${html}
     </section>`
@@ -209,9 +210,7 @@ function breakdownPanels(report,active,drills,month) {
 }
 
 // Every status, metric and detail uses the same isolated set of records.
-export function mountSalesOverview(root,state,ui,onGroup,onSource) {
-  const admin=state.user.role==="admin";
-  const demo=ui.source==="demo";
+export function mountSalesOverview(root,state,ui,onGroup) {
   const drills=[];
   let report;
   function updateSelection(move=false) {
@@ -248,24 +247,24 @@ export function mountSalesOverview(root,state,ui,onGroup,onSource) {
     root.dataset.source=ui.source;
     if (!keepToolbar) {
       root.innerHTML=`<div class="sales-toolbar">
-        ${admin?select("salesSource","Overview data",{pdc:"PDC CRM",demo:"Demo leads"},ui.source):"<b>PDC CRM</b>"}
+        <b>${state.lp ? "CFL · LP" : "PDC CRM"}</b>
         ${select("salesPeriod","Overview period",periods,ui.period)}
         ${ui.month ? monthInput("salesMonth",ui.month) : ""}
-        ${select("salesJump","Jump to report",{"":"Jump to…",...reportNames,salesLeads:demo?"Demo leads":"PDC leads"},"")}
+        ${select("salesJump","Jump to report",{"":"Jump to…",...(state.lp ? {leadStatus:reportNames.leadStatus,salespersonPerformance:reportNames.salespersonPerformance} : reportNames),salesLeads:state.lp ? "LP leads" : "PDC leads"},"")}
         <small>${ui.month ? "Status by lead creation date · Activity by event date (IST)" :
-          demo?"Read-only demo · CFL not connected":"Current lead status · Activity in IST"}</small>
+          "Current lead status · Activity in IST"}</small>
       </div><div class="sales-results"></div>`;
       if (ui.month) bindMonthInput(root.querySelector("#salesMonth"),ui,()=>render(true));
     }
-    root.querySelector(".sales-results").innerHTML=`<div class="sales-sections">${sections.map(([heading,keys])=>`
+    root.querySelector(".sales-results").innerHTML=`<div class="sales-sections">${sections.filter(([label])=>!state.lp || !["Sales & Payment","Follow-up Management"].includes(label)).map(([heading,keys])=>`
         <section class="sales-block"><h3>${heading}</h3><div class="sales-grid">${keys.map(metric).join("")}</div></section>
       `).join("")}</div>
       <details class="crm-help"><summary>How these figures are calculated</summary>
         <p>${ui.month ? "Monthly shows the current status and overdue follow-ups of leads created in the selected month. Calls, completed follow-ups and confirmed purchases use their own dates, including activity on older leads." :
           "Lead status and overdue follow-ups reflect the current workload. The period covers new leads, call attempts and confirmed purchases."} Talk time uses recorded connected calls. Buyers are counted once per mobile number. Payments include all receipts for purchases confirmed in this period.</p>
         <p>Select a status or any number in the tables to see matching leads. Each lead appears once, even after multiple calls. Each lead has one current status. Unsuccessful attempts are listed under Not Connected, deferred leads under Decision Pending and purchases awaiting approval under Payment Pending.</p>
-        <p>Product and source reports count new leads and confirmed conversions in the period. A buyer may convert for several products but counts once in the total. ${demo?"Completed follow-ups use recorded demo events. The demo is separate from your PDC records.":"PDC stores the next follow-up date only, so completed follow-ups show a dash."}</p></details>
-      ${breakdownPanels(report,ui.status,drills,monthLabel(ui.month))}`;
+        <p>Product and source reports count new leads and confirmed conversions in the period. A buyer may convert for several products but counts once in the total. ${"PDC stores the next follow-up date only, so completed follow-ups show a dash."}</p></details>
+      ${breakdownPanels(report,ui.status,drills,monthLabel(ui.month),state.lp)}`;
     updateSelection();
   }
   root.onchange=event=>{
@@ -277,7 +276,6 @@ export function mountSalesOverview(root,state,ui,onGroup,onSource) {
       target?.scrollIntoView({block:"start"});
       return;
     }
-    if (id==="salesSource") return onSource(value,id);
     if (id!=="salesPeriod") return;
     setPeriod(ui,value);
     render();
