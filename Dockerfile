@@ -11,5 +11,5 @@ RUN mkdir -p /app/data && chown node:node /app/data
 USER node
 ENV PORT=80 DATA_DIR=/app/data
 EXPOSE 80
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD node -e "fetch('http://127.0.0.1:80/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 CMD ["busybox", "wget", "-q", "-T", "12", "-O", "/dev/null", "http://127.0.0.1:80/api/health"]
 CMD ["node", "server.js"]
