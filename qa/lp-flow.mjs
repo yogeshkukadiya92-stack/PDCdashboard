@@ -11,7 +11,7 @@ try {
  const errors=[];
  page.on("pageerror",e=>errors.push(e.message));
  const createdAt="2026-12-01T01:00:00Z";
- const feed=lpReports({leads:[{id:"test",owner:"Rep",name:"Scoped lead",stage:"Contacted",createdAt}],
+ const feed=lpReports({leads:[{id:"test",workshops:[{id:"one",name:"Workshop A"}],owner:"Rep",name:"Scoped lead",stage:"Contacted",createdAt}],
  calls:[{actor:"Rep",leadId:"test",connected:true,duration:73,startedAt:createdAt}]});
  await page.route("**/api/state",async route=>{
    const response=await route.fetch();
@@ -36,6 +36,10 @@ try {
  await page.locator("#crmDialog [data-crm=close]").click();
  await page.getByRole("link",{name:"Sales Reports"}).click();
  await page.locator("#reportTable").getByText("Rep").waitFor();
+ await page.locator("#reportService").selectOption({label:"Workshop A"});
+ await page.getByRole("button",{name:"Apply filters"}).click();
+ await page.getByRole("button",{name:"Workshops",exact:true}).click();
+ await page.locator("#reportTable").getByText("Workshop A").waitFor();
  assert.match(await page.locator("#view-sales-reports .crm-metrics").innerText(),/1m 13s/);
  await page.locator("#view-sales-reports [data-id=calls]").click();
  await page.locator("#reportTable").getByText("Scoped lead").waitFor();

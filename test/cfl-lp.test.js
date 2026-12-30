@@ -22,3 +22,18 @@ test("CFL view distinguishes a reused local call ID but event retries count once
   assert.equal(result.calls.length,2);
   assert.equal(result.calls.reduce((sum,c)=>sum+c.duration,0),81);
 });
+
+test("LP workshops retain distinct leads, grouped origins and call attribution",async()=>{
+  const {lpReports}=await import("../cfl-lp.js");
+  const {analyticsReport}=await import("../crm-domain.js");
+  const a={id:"a",name:"Alpha"}, b={id:"b",name:"Beta"};
+  const leads=[[a],[b],[a,b],[b,a],[]].map((workshops,i)=>({id:String(i),tags:["LP"],workshops,owner:"Rep",createdAt:"2026-01-01T12:00:00Z"}));
+  const calls=leads.map(l=>({id:l.id,actor:l.owner,leadId:l.id,startedAt:l.createdAt,connected:true}));
+  const d=lpReports(lpDataset({leads,calls,available:true}));
+  const report=analyticsReport(d.users,d.leads,d.calls,[],d.services,{});
+  assert.equal(report.byService.reduce((n,s)=>n+s.leads,0),5);
+  assert.equal(report.byService.reduce((n,s)=>n+s.attempts,0),5);
+  assert.equal(report.byService.find(s=>s.name==="Alpha").attempts,1);
+  assert.equal(d.leads[2].serviceId,d.leads[3].serviceId);
+  assert.match(d.leads[4].service,/unavailable/);
+});

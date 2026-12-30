@@ -317,6 +317,7 @@
     const calls=lp.calls.filter(c=>c.leadId===id).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
     const d=document.querySelector("#crmDialog");
     d.innerHTML=`<div class="crm-dialog-heading"><h3 id="crmDialogTitle">${e(l.name)}</h3>${button("close","Close")}</div>
+      <p>Workshop · ${e(l.service)}</p>
       <p>${e(l.phone)} · ${e(leadIndex.get(id)?.salesperson)} · ${e(l.stage)}</p>
       <h4>CFL · LP call history (${calls.length})</h4>${table(["Time (IST)","Salesperson","Outcome","Talk time"],
         calls.map(c=>[when(c.createdAt),e(c.actorName),e(c.notes || c.outcome),duration(c.durationSeconds)]))}`;
@@ -365,7 +366,7 @@
             old.owner,
           )}<option value="unassigned" ${old.owner === "unassigned" ? "selected" : ""}>Unassigned</option></select></label>`
         : ""
-    }<label>Service<select id="crmService"><option value="">All services</option>${options(data.services, old.service)}</select></label><label>Stage<select id="crmStage"><option value="">All</option>${options(stages, old.stage)}</select></label><label>Follow-up<select id="crmFollow">${options(
+    }<label>${data.lp ? "Workshop" : "Service"}<select id="crmService"><option value="">${data.lp ? "All workshops" : "All services"}</option>${options(data.services, old.service)}</select></label><label>Stage<select id="crmStage"><option value="">All</option>${options(stages, old.stage)}</select></label><label>Follow-up<select id="crmFollow">${options(
       [
         { id: "", name: "All" },
         { id: "due", name: "Today & overdue" },
@@ -655,10 +656,10 @@
               person,
             )}</select></label>`
           : ""
-      }<label>Service<select id="reportService"><option value="">All services</option>${options(data.services, serviceId)}</select></label><label>Source<select id="reportSource"><option value="">All sources</option>${options([...new Set(data.leads.map((l) => l.source))].sort(), source)}</select></label>${button("report-refresh", "Apply filters", "", "primary-button")}</div>
+      }<label>${data.lp ? "Workshop" : "Service"}<select id="reportService"><option value="">${data.lp ? "All workshops" : "All services"}</option>${options(data.services, serviceId)}</select></label><label>Source<select id="reportSource"><option value="">All sources</option>${options([...new Set(data.leads.map((l) => l.source))].sort(), source)}</select></label>${button("report-refresh", "Apply filters", "", "primary-button")}</div>
       <div class="crm-row-actions crm-periods" aria-label="Report tables">${[
         ["salespeople", "Salespeople"],
-        ["services", "Services"],
+        ["services", data.lp ? "Workshops" : "Services"],
         ["sources", "Lead sources"],
         ["effort", "Lead effort"],
         ["calls", "Call log"],
@@ -687,7 +688,7 @@
     const result=fullReportData();
     if (salesView.source!=="lp") return result;
     const keep=result.headers.map((h,i)=>/payment|paid|revenue|received|amount|pending|purchase|conversion|follow-up|service value|confirmed|buyers|activities|priority|unique people/i.test(h) ? -1 : i).filter(i=>i>=0);
-    return {...result,headers:keep.map(i=>result.headers[i]),rows:result.rows.map(row=>keep.map(i=>row[i]))};
+    return {...result,headers:keep.map(i=>result.headers[i]==="Service" ? "Workshop" : result.headers[i]),rows:result.rows.map(row=>keep.map(i=>row[i]))};
   }
   function fullReportData() {
     if (reportTab === "salespeople")

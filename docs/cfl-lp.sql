@@ -41,6 +41,16 @@ WITH s AS MATERIALIZED (
   SELECT lid,a FROM l LEFT JOIN links USING(lid) LEFT JOIN matches USING(lid)
   WHERE coalesce(valid,true) AND coalesce(accepted,true) AND (valid OR accepted)
     AND lid<>'' AND lid IN (SELECT lid FROM l GROUP BY lid HAVING count(*)=1)
+), origins AS (
+  SELECT lid,wid FROM stable
+  UNION
+  SELECT lid,wid FROM hints JOIN refs USING(ref) WHERE n=1
+    AND NOT EXISTS (SELECT 1 FROM stable st WHERE st.lid=hints.lid)
+), labels AS (
+  SELECT lid,jsonb_agg(jsonb_build_object('id',wid,'name',
+    coalesce(nullif(trim(x->>'name'),''),nullif(trim(x->>'title'),''),wid)) ORDER BY wid) workshops
+  FROM origins JOIN ok USING(wid) JOIN w USING(wid)
+  WHERE x->'tags'='["LP"]' AND upper(trim(x->>'tag'))='LP' GROUP BY lid
 ), events AS (
   SELECT c FROM s,jsonb_array_elements(calls)c UNION ALL SELECT payload FROM public.cfl_imported_calls
 ), scoped AS (
@@ -49,7 +59,7 @@ WITH s AS MATERIALIZED (
 )
 SELECT (SELECT jsonb_agg(jsonb_build_object('id',lid,'tags',jsonb_build_array('LP'),
   'name',a->>'name','phone',a->>'mobile','owner',a->>'assignedTo','stage',a->>'stage',
-  'createdAt',a->>'createdAt')) FROM lp) leads,
+  'createdAt',a->>'createdAt','workshops',labels.workshops)) FROM lp LEFT JOIN labels USING(lid)) leads,
   (SELECT jsonb_agg(jsonb_build_object('id',jsonb_build_array(c->>'id',c->>'startedAt')::text,'event',c->>'eventUuid','leadId',c->>'leadId',
   'actor',c->>'salespersonName','actorId',c->>'salespersonId','startedAt',c->>'startedAt',
   'connected',c->'connected','duration',c->'durationSeconds','outcome',c->>'outcome')) FROM scoped) calls,
