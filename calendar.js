@@ -5,24 +5,38 @@ import {
   createCipheriv,
   createDecipheriv,
 } from "node:crypto";
+import { can } from "./access-policy.js";
 const hash = (v) => createHash("sha256").update(v).digest("hex");
 const scopes = [
   "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
   "https://www.googleapis.com/auth/calendar.events",
 ];
+const callbackPath = "/api/calendar/callback";
+const loopback = (url) =>
+  url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+const writable = (calendar) => ["owner", "writer"].includes(calendar.accessRole);
 export function createCalendar(
   { db, rows, record, put, body, fail, audit, leadAccess },
   { env = process.env, request = fetch } = {},
 ) {
   const key = Buffer.from(env.GOOGLE_CALENDAR_ENCRYPTION_KEY || "", "base64");
+  const redirect = URL.parse(env.GOOGLE_REDIRECT_URI || "");
   const ready = () =>
     !!(
       env.GOOGLE_CLIENT_ID &&
       env.GOOGLE_CLIENT_SECRET &&
-      env.GOOGLE_REDIRECT_URI &&
+      redirect?.pathname === callbackPath &&
+      (redirect.protocol === "https:" || loopback(redirect)) &&
       key.length === 32
     );
+  // HTTP is supported only for local development on the configured loopback host.
+  const oauthCookie = (req, value, seconds) => {
+    const local = loopback(redirect) && req.headers?.host === redirect.host;
+    return `pdc_calendar_oauth=${value}; Path=${callbackPath}; HttpOnly; SameSite=Lax; Max-Age=${seconds}${local ? "" : "; Secure"}`;
+  };
   const locks = new Set();
+  const calendarOwner = (id) =>
+    db.prepare("SELECT * FROM users WHERE id=? AND active=1").get(id);
   const remove = (kind, id) =>
     db.prepare("DELETE FROM records WHERE kind=? AND id=?").run(kind, id);
   function seal(value) {
@@ -69,8 +83,17 @@ export function createCalendar(
         refresh_token: t.refresh_token,
       });
       t = { ...t, ...next, expires: Date.now() + next.expires_in * 1000 };
-      c.secret = seal(t);
-      put("calendarConnections", c);
+      // A token request must not restore a disconnected calendar or replace a
+      // newer selection or authorization made while Google was responding.
+      const latest = own({id: c.ownerId}, c.id);
+      if (latest.calendarId !== c.calendarId) fail("Calendar selection changed. Retry.", 409);
+      if (latest.secret === c.secret) {
+        c.secret = seal(t);
+        put("calendarConnections", { ...latest, secret: c.secret });
+      } else {
+        c.secret = latest.secret;
+        t = unseal(c.secret);
+      }
     }
     return request("https://www.googleapis.com/calendar/v3/" + path, {
       ...options,
@@ -82,6 +105,7 @@ export function createCalendar(
     });
   }
   const own = (u, id) => {
+    if (typeof id !== "string" || !id) fail("Calendar connection required.", 400);
     const c = record("calendarConnections", id);
     if (!c || c.ownerId !== u.id) fail("Calendar connection not found.", 404);
     return c;
@@ -92,44 +116,61 @@ export function createCalendar(
     calendarId: c.calendarId,
     calendarName: c.calendarName,
   });
+  async function publish(c, id, event) {
+    const path = "calendars/" + encodeURIComponent(c.calendarId) + "/events";
+    const target = path + "/" + encodeURIComponent(id);
+    if (!event) {
+      const r = await google(c, target, { method: "DELETE" });
+      if (!r.ok && ![404, 410].includes(r.status)) fail("Google Calendar cancellation failed.", 502);
+      return { googleUrl: "" };
+    }
+    // Stable Google-compatible ID makes retries safe after uncertain network outcomes.
+    const update = () => google(c, target, { method: "PUT", body: JSON.stringify(event) });
+    let r = await update();
+    if (r.status === 404) {
+      r = await google(c, path, {
+        method: "POST",
+        body: JSON.stringify({ ...event, id }),
+      });
+      if (r.status === 409) r = await update();
+    }
+    if (!r.ok) fail("Google Calendar sync failed. Check calendar access and retry.", 502);
+    return { googleUrl: (await r.json()).htmlLink || "" };
+  }
+  const eventTimes = (start, end) => ({
+    start: { dateTime: start, timeZone: "Asia/Kolkata" },
+    end: { dateTime: end, timeZone: "Asia/Kolkata" },
+  });
+  // This is an internal adapter. The Meetings API validates client access and
+  // owns local records. Never copy coaching notes, contacts or attendees here.
+  async function syncClientMeeting(u, {eventId, connectionId, title, start, end, cancelled}) {
+    if (!can(u, "meetings") || !can(calendarOwner(u.id), "meetings"))
+      fail("Meetings access required.", 403);
+    const c = own(u, connectionId);
+    if (!c.calendarId) fail("Choose a Google calendar first.", 400);
+    if (typeof eventId !== "string" || !/^[a-v0-9]{5,1024}$/.test(eventId))
+      fail("Invalid meeting event ID.", 400);
+    if (cancelled) return publish(c, eventId, null);
+    if (typeof title !== "string" || !title.trim() || !(Date.parse(start) < Date.parse(end)))
+      fail("Check the meeting title and times.", 400);
+    return publish(c, eventId, {
+      summary: title,
+      visibility: "private",
+      ...eventTimes(start, end),
+    });
+  }
   async function sync(m, u) {
     const c = own(u, m.connectionId);
     if (!c.calendarId || c.calendarId !== m.calendarId)
       fail("Reconnect the original calendar before retrying.", 409);
-    const path = "calendars/" + encodeURIComponent(m.calendarId) + "/events";
     try {
-      let r;
-      if (m.cancelled) {
-        r = await google(c, path + "/" + m.eventId, { method: "DELETE" });
-        if (!r.ok && ![404, 410].includes(r.status)) throw new Error();
-      } else {
-        const event = {
-          summary: m.title,
-          description: m.notes,
-          location: m.location,
-          start: { dateTime: m.start, timeZone: "Asia/Kolkata" },
-          end: { dateTime: m.end, timeZone: "Asia/Kolkata" },
-        };
-        // Stable Google-compatible ID makes retries safe after uncertain network outcomes.
-        r = await google(c, path + "/" + m.eventId, {
-          method: "PUT",
-          body: JSON.stringify(event),
-        });
-        if (r.status === 404) {
-          r = await google(c, path, {
-            method: "POST",
-            body: JSON.stringify({ ...event, id: m.eventId }),
-          });
-          if (r.status === 409)
-            r = await google(c, path + "/" + m.eventId, {
-              method: "PUT",
-              body: JSON.stringify(event),
-            });
-        }
-        if (!r.ok) throw new Error();
-        const result = await r.json();
-        m.googleUrl = result.htmlLink || "";
-      }
+      const { googleUrl } = await publish(c, m.eventId, m.cancelled ? null : {
+        summary: m.title,
+        description: m.notes,
+        location: m.location,
+        ...eventTimes(m.start, m.end),
+      });
+      m.googleUrl = googleUrl;
       m.syncStatus = "synced";
       m.syncError = "";
     } catch {
@@ -142,7 +183,7 @@ export function createCalendar(
     return m;
   }
   async function callback(req, url, res) {
-    if (url.pathname !== "/api/calendar/callback") return false;
+    if (url.pathname !== callbackPath) return false;
     const state = url.searchParams.get("state") || "";
     const s = record("calendarOAuth", hash(state));
     const browser = (req.headers.cookie || "")
@@ -153,10 +194,10 @@ export function createCalendar(
     if (!s || s.expires < Date.now() || !browser || s.browser !== hash(browser))
       fail("Calendar connection expired. Start again from the dashboard.", 400);
     remove("calendarOAuth", s.id);
-    const u = db
-      .prepare("SELECT * FROM users WHERE id=? AND active=1")
-      .get(s.ownerId);
-    if (!u || u.role === "nutritionist") fail("Account is unavailable.", 403);
+    // OAuth returns outside the staff session. Check the owner's current grant.
+    const u = calendarOwner(s.ownerId);
+    const page = s.page === "meetings" ? "meetings" : "operations";
+    if (!can(u, page)) fail("Account is unavailable.", 403);
     let result = "connected";
     try {
       if (url.searchParams.has("error") || !url.searchParams.get("code"))
@@ -186,38 +227,53 @@ export function createCalendar(
           c,
           "users/me/calendarList/" + encodeURIComponent(c.calendarId),
         );
-        if (!r.ok || !["owner", "writer"].includes((await r.json()).accessRole))
+        if (!r.ok || !writable(await r.json()))
           throw new Error();
       }
+      if (!can(calendarOwner(s.ownerId), page)) throw new Error();
+      if (old && own(u, old.id).calendarId !== old.calendarId) throw new Error();
       put("calendarConnections", c);
       audit(u, "google_calendar_connected", u.id);
     } catch {
       result = "failed";
     }
     res.writeHead(303, {
-      Location: "/?calendar=" + result + "#view-operations",
+      Location: "/?calendar=" + result + "#view-" + page,
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
-      "Set-Cookie":
-        "pdc_calendar_oauth=; Path=/api/calendar/callback; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+      "Set-Cookie": oauthCookie(req, "", 0),
     });
     res.end();
     return true;
   }
+  const hasLinkedEvents = (kind, id) => rows(kind).some(
+    (m) => m.connectionId === id && (!m.cancelled || m.syncStatus !== "synced"),
+  );
+  function checkSelection(c, calendarId) {
+    if (c.calendarId !== calendarId &&
+        (hasLinkedEvents("meetings", c.id) || hasLinkedEvents("clientCalendar", c.id)))
+      fail("This connection has meetings. Add another connection to use a different calendar.", 409);
+  }
   async function route(req, url, u, json, res) {
-    if (!url.pathname.startsWith("/api/calendar")) return false;
-    if (u.role === "nutritionist") fail("Sales account required.", 403);
-    const action = url.pathname.slice("/api/calendar".length);
+    const base = ["/api/calendar", "/api/meetings/google"].find(
+      path => url.pathname === path || url.pathname.startsWith(path + "/"),
+    );
+    if (!base) return false;
+    const clientPage = base === "/api/meetings/google";
+    const page = clientPage ? "meetings" : "operations";
+    if (!can(u, page)) fail(clientPage ? "Meetings access required." : "Sales operations access required.", 403);
+    const action = url.pathname.slice(base.length);
     if (req.method === "GET" && action === "") {
-      json({
+      const data = {
         configured: ready(),
         connections: rows("calendarConnections")
           .filter((c) => c.ownerId === u.id)
           .map(safe),
-        meetings: rows("meetings").filter(
-          (m) => u.role === "admin" || m.ownerId === u.id,
-        ),
-      });
+      };
+      if (!clientPage) data.meetings = rows("meetings").filter(
+        (m) => u.role === "admin" || m.ownerId === u.id,
+      );
+      json(data);
       return true;
     }
     if (req.method !== "POST") fail("Method not allowed.", 405);
@@ -237,6 +293,7 @@ export function createCalendar(
       put("calendarOAuth", {
         id: hash(state),
         ownerId: u.id,
+        page,
         connectionId: existing?.id,
         browser: hash(browser),
         verifier,
@@ -246,17 +303,14 @@ export function createCalendar(
         ),
         expires: Date.now() + 600000,
       });
-      res.setHeader(
-        "Set-Cookie",
-        `pdc_calendar_oauth=${browser}; Path=/api/calendar/callback; HttpOnly; SameSite=Lax; Max-Age=600; Secure`,
-      );
+      res.setHeader("Set-Cookie", oauthCookie(req, browser, 600));
       const q = new URLSearchParams({
         client_id: env.GOOGLE_CLIENT_ID,
         redirect_uri: env.GOOGLE_REDIRECT_URI,
         response_type: "code",
         scope: scopes.join(" "),
         access_type: "offline",
-        prompt: "consent",
+        prompt: "select_account consent",
         state,
         code_challenge: createHash("sha256")
           .update(verifier)
@@ -282,7 +336,7 @@ export function createCalendar(
           fail("Unable to load calendars. Reconnect your Google account.", 502);
         const p = await r.json();
         calendars.push(
-          ...(p.items || []).map((x) => ({ id: x.id, name: x.summary })),
+          ...(p.items || []).filter(writable).map((x) => ({ id: x.id, name: x.summary })),
         );
         pageToken = p.nextPageToken;
       } while (pageToken);
@@ -291,30 +345,27 @@ export function createCalendar(
     }
     if (action === "/select") {
       const c = own(u, b.connectionId);
-      if (
-        rows("meetings").some((m) => m.connectionId === c.id && (!m.cancelled || m.syncStatus !== "synced")) &&
-        c.calendarId !== b.calendarId
-      )
-        fail(
-          "This connection has meetings. Add another connection to use a different calendar.",
-          409,
-        );
+      checkSelection(c, b.calendarId);
       const r = await google(
         c,
         "users/me/calendarList/" + encodeURIComponent(String(b.calendarId)),
       );
       if (!r.ok) fail("Calendar unavailable.", 400);
       const cal = await r.json();
-      if (!["owner", "writer"].includes(cal.accessRole))
+      if (!writable(cal))
         fail("Choose a calendar you can edit.", 403);
-      c.calendarId = cal.id;
-      c.calendarName = cal.summary;
-      put("calendarConnections", c);
-      json(safe(c));
+      const latest = own(u, b.connectionId);
+      checkSelection(latest, cal.id);
+      latest.calendarId = cal.id;
+      latest.calendarName = cal.summary;
+      put("calendarConnections", latest);
+      json(safe(latest));
       return true;
     }
     if (action === "/disconnect") {
       const c = own(u, b.connectionId);
+      if (hasLinkedEvents("clientCalendar", c.id))
+        fail("This calendar has linked client meetings. Remove their Google events or retry pending changes first.", 409);
       if (
         rows("meetings").some(
           (m) => m.connectionId === c.id && m.syncStatus !== "synced",
@@ -326,7 +377,7 @@ export function createCalendar(
       json({ ok: true });
       return true;
     }
-    if (["/meeting", "/retry", "/cancel"].includes(action)) {
+    if (!clientPage && ["/meeting", "/retry", "/cancel"].includes(action)) {
       const previous = b.id ? record("meetings", b.id) : null;
       if (b.id && (!previous || previous.ownerId !== u.id))
         fail("Meeting not found.", 404);
@@ -388,5 +439,5 @@ export function createCalendar(
     }
     fail("Endpoint not found.", 404);
   }
-  return { route, callback };
+  return { route, callback, syncClientMeeting };
 }

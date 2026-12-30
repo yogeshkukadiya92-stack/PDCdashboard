@@ -6,6 +6,8 @@ import {
 } from "node:crypto";
 import ExcelJS from "exceljs";
 import { istDay, validDate } from "./crm-domain.js";
+import { holdState } from "./service-period.js";
+import { can } from "./access-policy.js";
 const closed = (l) =>
   ["Purchased", "Not Interested", "Invalid Number"].includes(l.stage);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -36,6 +38,11 @@ export function createGrowth(ctx) {
   } = ctx;
   const users = () =>
     db.prepare("SELECT id,name,email,role,active FROM users").all();
+  const serviceClient = (sale) => sale?.clientId ? record("clients", sale.clientId) : null;
+  function requireRunningService(client) {
+    const hold = holdState(client?.status);
+    if (hold) fail(`Service ${hold}. Resume service before updating this record.`, 409);
+  }
   const profile = (id) =>
     record("profiles", id) || { id, leaderId: "", serviceIds: [], capacity: 0 };
   const memberIds = (u) =>
@@ -46,14 +53,14 @@ export function createGrowth(ctx) {
           ? [
               u.id,
               ...users()
-                .filter((x) => profile(x.id).leaderId === u.id)
+                .filter((x) => x.role === "salesperson" && profile(x.id).leaderId === u.id)
                 .map((x) => x.id),
             ]
           : [u.id],
     );
   const canSee = (u, l) =>
     u.role === "admin" ||
-    (u.role !== "nutritionist" && memberIds(u).has(l.assignedTo));
+    (["salesperson", "teamleader"].includes(u.role) && memberIds(u).has(l.assignedTo));
   const config = () =>
     record("settings", "operations") || {
       id: "operations",
@@ -138,6 +145,8 @@ export function createGrowth(ctx) {
     return d.toISOString().slice(0, 10);
   }
   function dashboard(u, month) {
+    if (!can(u, "operations")) fail("Sales operations access required.", 403);
+    const crm = can(u, "crm");
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail("Choose a valid month.");
     const ids = memberIds(u),
       cfg = config(),
@@ -146,7 +155,8 @@ export function createGrowth(ctx) {
     const calls = rows("calls").filter(
       (c) => u.role === "admin" || ids.has(c.actorId),
     );
-    const sales = rows("sales").filter(
+    const allSales = rows("sales");
+    const sales = allSales.filter(
       (s) => s.confirmedAt && (u.role === "admin" || ids.has(s.salespersonId)),
     );
     const today = istDay(new Date()),
@@ -231,17 +241,25 @@ export function createGrowth(ctx) {
         balance: Math.round((earned - paid) * 100) / 100,
       };
     });
+    // Delivery follows the current lead owner, even when the original salesperson changed.
+    const serviceClients = new Map(allSales
+      .filter(s => leadIds.has(s.leadId) && s.clientId)
+      .map(s => [s.id, serviceClient(s)]));
+    const deliveries = rows("deliveries")
+      .filter(d => leadIds.has(d.leadId))
+      .map(d => {
+        const status = serviceClients.get(d.id)?.status;
+        return holdState(status) ? { ...d, serviceStatus: status } : d;
+      });
     const renewals = sales
-      .filter((s) => leadIds.has(s.leadId))
+      .filter((s) => leadIds.has(s.leadId) && !holdState(serviceClients.get(s.id)?.status))
       .map((s) => ({
         id: s.id,
         saleId: s.id,
         leadId: s.leadId,
         name: rows("leads").find((l) => l.id === s.leadId)?.name || "",
         serviceName: s.serviceName,
-        endsOn: s.clientId
-          ? record("clients", s.clientId)?.endDate || endDate(s)
-          : endDate(s),
+        endsOn: serviceClients.get(s.id)?.endDate || endDate(s),
         ...record("renewals", s.id),
       }))
       .filter(
@@ -253,7 +271,7 @@ export function createGrowth(ctx) {
       );
     if (u.role === "admin")
       for (const c of rows("clients").filter(
-        (c) => c.endDate && !sales.some((s) => s.clientId === c.id),
+        (c) => c.endDate && !holdState(c.status) && !sales.some((s) => s.clientId === c.id),
       )) {
         if (
           c.endDate <=
@@ -293,9 +311,9 @@ export function createGrowth(ctx) {
       commissions,
       renewals,
       lossReasons,
-      deliveries: rows("deliveries").filter((d) => leadIds.has(d.leadId)),
-      messages: rows("messages").filter((m) => leadIds.has(m.leadId)),
-      templates: rows("messageTemplates"),
+      deliveries,
+      messages: crm ? rows("messages").filter((m) => leadIds.has(m.leadId)) : [],
+      templates: crm ? rows("messageTemplates") : [],
       integrations: {
         intake: !!record("secrets", "intake"),
         whatsapp: !!(
@@ -307,7 +325,9 @@ export function createGrowth(ctx) {
       users: users()
         .filter((x) => u.role === "admin" || ids.has(x.id))
         .map((x) => ({ ...x, active: !!x.active })),
-      leads,
+      // The work queue needs these fields, but no CRM contact details or notes.
+      leads: crm ? leads : leads.map(({ id, name, service, stage, priority, assignedTo }) =>
+        ({ id, name, service, stage, priority, assignedTo })),
     };
   }
   const intakeAttempts = new Map();
@@ -354,7 +374,7 @@ export function createGrowth(ctx) {
   async function route(req, url, u, json) {
     const p = url.pathname;
     if (!p.startsWith("/api/operations")) return false;
-    if (u.role === "nutritionist")
+    if (!can(u, "operations"))
       fail("Sales operations access required.", 403);
     if (p === "/api/operations" && req.method === "GET") {
       json(
@@ -366,8 +386,10 @@ export function createGrowth(ctx) {
       return true;
     }
     if (req.method !== "POST") fail("Method not allowed.", 405);
-    const b = await body(req);
     const action = p.slice("/api/operations/".length);
+    if (["message", "call-insight", "excel-preview"].includes(action) && !can(u, "crm"))
+      fail("CRM access required.", 403);
+    const b = await body(req);
     const manager = () => {
       if (!["admin", "teamleader"].includes(u.role))
         fail("Team manager access required.", 403);
@@ -548,6 +570,7 @@ export function createGrowth(ctx) {
       const sale = record("sales", b.saleId);
       if (!sale?.confirmedAt) fail("Confirmed purchase required.");
       const lead = leadAccess(u, sale.leadId);
+      requireRunningService(serviceClient(sale));
       if (
         b.ownerId &&
         !users().some(
@@ -602,6 +625,7 @@ export function createGrowth(ctx) {
       admin(u);
       const client = record("clients", b.saleId.slice(7));
       if (!client) fail("Client not found.");
+      requireRunningService(client);
       if (!["Pending", "Contacted", "Renewed", "Declined"].includes(b.status))
         fail("Choose renewal status.");
       if (b.nextDate && !validDate(b.nextDate)) fail("Choose valid date.");
@@ -622,6 +646,7 @@ export function createGrowth(ctx) {
       const sale = record("sales", b.saleId);
       if (!sale?.confirmedAt) fail("Confirmed purchase required.");
       const lead = leadAccess(u, sale.leadId);
+      requireRunningService(serviceClient(sale));
       if (!["Pending", "Contacted", "Renewed", "Declined"].includes(b.status))
         fail("Choose renewal status.");
       if (b.nextDate && !validDate(b.nextDate))

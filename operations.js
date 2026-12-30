@@ -41,7 +41,7 @@
       value,
     )}</select>`;
   const table = (heads, rows) =>
-    `<div class="crm-table-wrap"><table class="crm-table"><thead><tr>${heads.map((h) => `<th>${e(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${heads.length}">No records yet.</td></tr>`}</tbody></table></div>`;
+    `<div class="crm-table-wrap"><table class="crm-table crm-records"><thead><tr>${heads.map((h) => `<th>${e(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td data-col="${e(heads[i])}">${c}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${heads.length}">No records yet.</td></tr>`}</tbody></table></div>`;
   const user = (id) =>
     data.users.find((u) => u.id === id)?.name || "Unassigned";
   const service = (id) =>
@@ -57,7 +57,7 @@
   function dialog(title, html, submit, handler) {
     const d = document.querySelector("#crmDialog");
     if (d.open) d.close();
-    d.innerHTML = `<div class="crm-dialog-heading"><h3>${e(title)}</h3>${btn("close", "Close")}</div><form id="opsForm">${html}<p id="opsError" role="alert"></p><div class="crm-dialog-footer">${btn("close", "Cancel")}<button class="primary-button" type="submit">${e(submit)}</button></div></form>`;
+    d.innerHTML = `<div class="crm-dialog-heading"><h3 id="crmDialogTitle">${e(title)}</h3></div><form id="opsForm">${html}<p id="opsError" role="alert"></p><div class="crm-dialog-footer">${submit === "Done" ? "" : btn("close", "Cancel")}<button class="primary-button" type="submit">${e(submit)}</button></div></form>`;
     d.showModal();
     d.querySelector("form").onsubmit = async (event) => {
       event.preventDefault();
@@ -93,12 +93,32 @@
       }
     };
   }
+  function reset() {
+    state = data = null;
+    tab = "work";
+    seenAlerts.clear();
+    window.calendarReset?.();
+    document.querySelector("#view-operations").replaceChildren();
+    if (currentUser?.role !== "finance") document.querySelector("#view-commission").replaceChildren();
+    const nav = document.querySelector('[data-view="view-operations"] span');
+    if (nav) nav.textContent = "Operations";
+  }
+  window.operationsReset = reset;
   async function refresh(s) {
+    if (s && (state?.user.id !== s.user.id || state?.user.role !== s.user.role)) reset();
+    if (!currentUser || !canView("operations")) {
+      if (state) reset();
+      return;
+    }
     if (s) state = s;
-    if (!state || currentUser.role === "nutritionist") return;
-    data = await api("/api/operations?month=" + month);
-    await window.calendarRefresh?.(state);
-    if (new URLSearchParams(location.search).has("calendar")) {
+    if (!state || state.user.id !== currentUser.id) return;
+    const sessionUser = currentUser;
+    const result = await api("/api/operations?month=" + month);
+    if (currentUser !== sessionUser) return;
+    data = result;
+    await window.calendarRefresh?.(data);
+    if (currentUser !== sessionUser) return;
+    if (location.hash !== "#view-meetings" && new URLSearchParams(location.search).has("calendar")) {
       tab = "calendar";
       showToast(
         new URLSearchParams(location.search).get("calendar") === "connected"
@@ -108,6 +128,9 @@
       history.replaceState(null, "", location.pathname + location.hash);
     }
     render();
+    if (admin())
+      document.querySelector("#view-commission").innerHTML =
+        `<div class="crm-page-heading"><h2>Commission</h2>${btn("refresh", "Refresh")}</div><section class="panel crm-panel">${commissionTable()}</section>`;
     const nav = document.querySelector('[data-view="view-operations"] span');
     if (nav)
       nav.textContent =
@@ -131,22 +154,55 @@
       }
   }
   window.operationsRefresh = refresh;
+  function commissionTable() {
+    return `<p>Commission uses payments received and the rate at confirmation. Missing rates count as 0%.${admin() ? " Record payments after paying the salesperson. This form does not transfer money." : ""}</p>${table(
+      [
+        "Client / service",
+        "Salesperson",
+        "Received",
+        "Rate",
+        "Earned",
+        "Paid",
+        "Balance",
+        "Action",
+      ],
+      data.commissions.map((c) => [
+        e(c.name) + "<small>" + e(c.serviceName) + "</small>",
+        e(user(c.salespersonId)),
+        money(c.received),
+        e(c.rate) + "%",
+        money(c.earned),
+        money(c.paid),
+        money(c.balance),
+        admin() && c.balance > 0
+          ? btn("commission-paid", "Record paid", c.saleId)
+          : "",
+      ]),
+    )}`;
+  }
   function render() {
+    if (!currentUser || !canView("operations") || !data) return;
+    const crm = canView("crm");
     const tabs = [
       ["work", "Follow-ups & priorities"],
       ["targets", "Targets"],
       ["delivery", "Delivery"],
       ["renewals", "Renewals"],
-      ["commission", "Commission"],
-      ["messages", "WhatsApp"],
+      ...(admin() ? [] : [["commission", "Commission"]]),
+      ...(crm ? [["messages", "WhatsApp"]] : []),
       ["calendar", "Meetings & Calendar"],
     ];
     if (admin()) tabs.push(["setup", "Settings & integrations"]);
+    if (!tabs.some(([id]) => id === tab)) tab = "work";
     let content = "";
     if (tab === "calendar") content = '<div id="calendarWorkspace"></div>';
-    if (tab === "work")
-      content = `${btn("alerts", "Enable browser follow-up alerts")}<p>Alerts update while the dashboard is open. Escalated items appear for the team leader and admin after ${e(data.settings.escalationHours)} hours. External notifications are not connected.</p><h3>Follow-up alerts (${data.alerts.length})</h3>${table(
-        ["Lead", "Owner", "Alert", "Due (IST)", "Escalation", "Action"],
+    if (tab === "work") {
+      const browserAlerts = "Notification" in window && Notification.permission !== "denied";
+      const enabled = browserAlerts && Notification.permission === "granted" && localStorage.getItem("pdc-ops-alerts") === "on";
+      content = `<div class="crm-page-heading"><div><h3>Follow-up alerts (${data.alerts.length})</h3><p>Alerts run while PDC is open. Overdue items reach the team leader and admin after ${e(data.settings.escalationHours)} hours.</p></div>
+        ${browserAlerts ? btn(enabled ? "disable-alerts" : "alerts",enabled ? "Disable browser alerts" : "Enable browser alerts") : ""}</div>
+        ${data.alerts.length ? table(
+        ["Lead", "Owner", "Alert", "Due (IST)", "Escalation", ...(crm ? ["Action"] : [])],
         data.alerts.map((a) => [
           e(a.name),
           e(user(a.ownerId)),
@@ -157,10 +213,10 @@
             }),
           ),
           a.escalated ? "Escalated" : "Due",
-          btn("open-lead", "Open", a.leadId),
+          ...(crm ? [btn("open-lead", "Open", a.leadId)] : []),
         ]),
-      )}<h3>Lead priority & assignment</h3>${table(
-        ["Lead", "Service", "Priority", "Salesperson", "Action"],
+      ) : ""}<h3>Lead priority & assignment</h3>${table(
+        ["Lead", "Service", "Priority", "Salesperson", ...(crm || manager() ? ["Action"] : [])],
         data.leads
           .filter(
             (l) =>
@@ -173,15 +229,18 @@
             e(l.service),
             e(l.priority || "Warm"),
             e(user(l.assignedTo)),
-            btn("open-lead", "Open", l.id) +
-              (manager() ? btn("assign", "Assign", l.id) : ""),
+            ...(crm || manager() ? [(crm ? btn("open-lead", "Open", l.id) : "") +
+              (manager() ? btn("assign", "Assign", l.id) : "")] : []),
           ]),
-      )}<h3>Lost / deferred reasons</h3>${table(
+      )}`;
+      if (Object.keys(data.lossReasons).length) content += `<h3>Lost / deferred reasons</h3>${table(
         ["Reason", "Leads"],
         Object.entries(data.lossReasons).map(([r, n]) => [e(r), n]),
       )}`;
+    }
     if (tab === "targets")
-      content = `${manager() ? btn("target", "Set target") : ""}<p>Daily calls are today's calls within the selected month; other totals are for that month. Service value uses confirmed purchases.</p>${table(
+      content = `<div class="crm-row-actions"><label class="ops-month">Target month<input id="opsMonth" type="month" value="${month}"></label>${manager() ? btn("target", "Set target") : ""}</div>
+      <p>Daily calls count today only. Monthly totals use the selected month. Service value counts confirmed purchases.</p>${table(
         [
           "Salesperson / service",
           "Daily calls",
@@ -201,19 +260,19 @@
         ]),
       )}`;
     if (tab === "delivery")
-      content = `<p>Confirmed purchases enter onboarding automatically. Track tasks and the responsible delivery leader here.</p>${table(
+      content = `<p>Confirmed purchases enter onboarding automatically.</p>${table(
         ["Client", "Service", "Owner", "Status", "Tasks", "Action"],
         data.deliveries.map((d) => [
           e(data.leads.find((l) => l.id === d.leadId)?.name),
           e(service(d.serviceId)),
           e(d.ownerName || user(d.ownerId)),
-          e(d.status),
+          d.serviceStatus ? getStatusBadge(d.serviceStatus) : e(d.status),
           `${d.tasks.filter((t) => t.done).length} / ${d.tasks.length}`,
-          manager() ? btn("delivery", "Update", d.id) : "",
+          manager() && !d.serviceStatus ? btn("delivery", "Update", d.id) : "",
         ]),
       )}`;
     if (tab === "renewals")
-      content = `<p>Services ending within ${e(data.settings.renewalDays)} days and overdue renewals. Marking Renewed tracks the outcome; record the new purchase/payment separately.</p>${table(
+      content = `<p>Overdue renewals and services ending within ${e(data.settings.renewalDays)} days. Record new purchases and payments separately.</p>${table(
         ["Client", "Service", "Ends on", "Status", "Next follow-up", "Action"],
         data.renewals.map((r) => [
           e(r.name),
@@ -224,31 +283,7 @@
           btn("renewal", "Update", r.id),
         ]),
       )}`;
-    if (tab === "commission")
-      content = `<p>All-time commission earned on received money, using the rate locked when the purchase is confirmed. Payment entries here record payments already made; they do not transfer money. Older purchases without a rate earn 0%.</p>${table(
-        [
-          "Client / service",
-          "Salesperson",
-          "Received",
-          "Rate",
-          "Earned",
-          "Paid",
-          "Balance",
-          "Action",
-        ],
-        data.commissions.map((c) => [
-          e(c.name) + "<small>" + e(c.serviceName) + "</small>",
-          e(user(c.salespersonId)),
-          money(c.received),
-          e(c.rate) + "%",
-          money(c.earned),
-          money(c.paid),
-          money(c.balance),
-          admin() && c.balance > 0
-            ? btn("commission-paid", "Record paid", c.saleId)
-            : "",
-        ]),
-      )}`;
+    if (tab === "commission") content = commissionTable();
     if (tab === "messages")
       content = `<p>${data.integrations?.whatsapp ? "WhatsApp API configured. Delivery is not confirmed by provider acceptance." : "Manual WhatsApp drafts are available. Automatic WhatsApp sending is not connected."} Send follow-ups from a lead's Open screen.</p>${admin() ? btn("template", "Add template") : ""}${table(
         ["Template", "Message"],
@@ -288,9 +323,9 @@
         data.commissionRules.map((r) => [e(service(r.id)), e(r.rate) + "%"]),
       )}<h3>Connections</h3><p><strong>Excel:</strong> Ready. Import .xlsx or CSV from CRM → Import leads.</p><p><strong>Automatic lead intake:</strong> ${data.integrations.intake ? "Token configured" : "Not connected"}. Website/automation can POST leads to <code>${e(location.origin)}/api/intake/leads</code>.</p>${btn("intake-token", data.integrations.intake ? "Rotate intake token" : "Create intake token")}<details><summary>Integration instructions</summary><p>Send a server-side Authorization: Bearer token header and JSON fields externalId, name, phone, serviceId, source. Same source + externalId is idempotent. Reusing a phone for the same service returns a duplicate error. Never place the token in Excel or a public website.</p><p>WhatsApp API: configure WHATSAPP_TOKEN, WHATSAPP_PHONE_ID and WHATSAPP_API_VERSION on the server. Use approved templates without variables for API sending; manual drafts support {{name}} and {{service}}.</p><p>AI call summaries: configure OPENAI_API_KEY and optionally OPENAI_SUMMARY_MODEL. Add a consented transcript from call history. Recording links are stored; calls are not automatically recorded or transcribed.</p></details><p><strong>WhatsApp API:</strong> ${data.integrations.whatsapp ? "Configured" : "Not connected"} · <strong>AI summaries:</strong> ${data.integrations.ai ? "Configured" : "Not connected"}</p>`;
     document.querySelector("#view-operations").innerHTML =
-      `<div class="crm-page-heading"><div><h2>Sales operations</h2><p>Keep every lead, team and service moving.</p></div><label>Target month<input id="opsMonth" type="month" value="${month}"></label>${btn("refresh", "Refresh")}</div><div class="crm-row-actions ops-tabs">${tabs.map(([id, label]) => `<button type="button" class="${tab === id ? "primary-button" : "ghost-button"}" data-ops="tab" data-id="${id}" aria-pressed="${tab === id}">${label}</button>`).join("")}</div><section class="panel crm-panel">${content}</section>`;
+      `<div class="crm-page-heading"><h2>Sales operations</h2>${btn("refresh", "Refresh")}</div><div class="crm-row-actions ops-tabs">${tabs.map(([id, label]) => `<button type="button" class="${tab === id ? "primary-button" : "ghost-button"}" data-ops="tab" data-id="${id}" aria-pressed="${tab === id}">${label}</button>`).join("")}</div><section class="panel crm-panel">${content}</section>`;
     if (tab === "calendar") window.calendarMount?.();
-    document.querySelector("#opsMonth").onchange = async (event) => {
+    document.querySelector("#opsMonth")?.addEventListener("change",async (event) => {
       if (event.target.value) {
         month = event.target.value;
         try {
@@ -299,15 +334,21 @@
           showToast(err.message);
         }
       }
-    };
+    });
   }
   document.addEventListener("click", async (event) => {
     const t = event.target.closest("[data-ops]");
-    if (!t) return;
+    if (!t || !currentUser || !canView("operations")) return;
     const a = t.dataset.ops,
       id = t.dataset.id;
+    if (["open-lead", "message", "insight"].includes(a) && !canView("crm")) return;
     t.disabled = true;
     try {
+      if (a === "disable-alerts") {
+        localStorage.removeItem("pdc-ops-alerts");
+        render();
+        showToast("Browser alerts turned off.");
+      }
       if (a === "alerts") {
         if (!("Notification" in window))
           throw new Error("Browser notifications are unavailable.");
@@ -434,6 +475,7 @@
       }
       if (a === "delivery") {
         const d = data.deliveries.find((x) => x.id === id);
+        if (!d || d.serviceStatus) return;
         dialog(
           "Service delivery",
           `${field(

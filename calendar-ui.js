@@ -33,26 +33,51 @@
       .join("");
   function render() {
     const el = document.querySelector("#calendarWorkspace");
-    if (!el) return;
+    if (!el || !currentUser || !canView("operations")) return;
     if (!data) {
       el.textContent = "Loading meetings…";
       return;
     }
-    el.innerHTML = `<h3>Meetings & Google Calendar</h3><p>Create, reschedule or cancel a meeting here to update Google Calendar. Times are shown in IST. Changes made directly in Google Calendar are not imported.</p>${!data.configured ? '<p role="status"><strong>Google Calendar setup required.</strong> The server administrator must configure Google OAuth before accounts can be connected.</p>' : ""}<div class="crm-row-actions">${data.configured ? button("connect", "Connect Google Calendar") : ""}${data.connections.some((c) => c.calendarId) ? button("new", "+ New meeting") : ""}${button("refresh", "Refresh")}</div><h3>My connected calendars</h3>${data.connections.map((c) => `<div class="panel crm-panel"><strong>${e(c.label)}</strong><p>${e(c.calendarName || "Choose a calendar to finish connecting")}</p>${button("select", "Choose calendar", c.id)}${button("reconnect", "Reconnect", c.id)}${button("disconnect", "Disconnect", c.id)}</div>`).join("") || "<p>No Google Calendar connected yet.</p>"}<h3>Meetings${currentUser.role === "admin" ? " — all team members" : ""}</h3><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Meeting</th><th>Time (IST)</th><th>Status</th><th>Actions</th></tr></thead><tbody>${
+    el.innerHTML = `
+      <div class="crm-page-heading">
+        <div><h3>${currentUser.role === "admin" ? "Team meetings" : "My meetings"}</h3>
+        ${data.configured
+          ? '<p>Changes sync from PDC to Google Calendar only. Times use IST.</p>'
+          : '<p role="status"><strong>Google Calendar setup required.</strong> Ask your administrator to configure Google OAuth.</p>'}</div>
+        <div class="crm-row-actions">
+          ${data.configured ? button("connect", "Connect Google Calendar") : ""}
+          ${data.connections.some((c) => c.calendarId) ? button("new", "+ New meeting") : ""}
+        </div>
+      </div>
+      ${data.connections.map((c) =>
+        `<div class="crm-calendar-row">
+          <div><strong>${e(c.label)}</strong><p>${e(c.calendarName || "Choose a calendar to finish connecting")}</p></div>
+          <div class="crm-row-actions">${button("select", "Choose calendar", c.id)}${button("reconnect", "Reconnect", c.id)}${button("disconnect", "Disconnect", c.id)}</div>
+        </div>`
+      ).join("")}
+      <div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Meeting</th><th>Time (IST)</th><th>Status</th><th>Actions</th></tr></thead><tbody>${
       data.meetings
         .sort((a, b) => b.start.localeCompare(a.start))
         .map(
           (m) =>
-            `<tr><td><strong>${e(m.title)}</strong><br>${e(m.location)}</td><td>${e(date(m.start))}<br>to ${e(date(m.end))}</td><td>${m.cancelled ? "Cancelled · " : ""}${e(m.syncStatus)}${m.syncError ? "<br>" + e(m.syncError) : ""}</td><td>${m.googleUrl && /^https:\/\/([a-z0-9-]+\.)?google\.com\//i.test(m.googleUrl) ? `<a href="${e(m.googleUrl)}" target="_blank" rel="noopener noreferrer">Open Google Calendar</a>` : ""}${m.ownerId === currentUser.id ? `${!m.cancelled ? button("edit", "Edit", m.id) + button("cancel", "Cancel meeting", m.id) : ""}${m.syncStatus !== "synced" ? button("retry", "Retry sync", m.id) : ""}` : ""}</td></tr>`,
+            `<tr><td><strong>${e(m.title)}</strong>${m.location ? `<small>${e(m.location)}</small>` : ""}</td><td>${e(date(m.start))}<br>to ${e(date(m.end))}</td><td>${m.cancelled ? "Cancelled · " : ""}${e(m.syncStatus)}${m.syncError ? "<br>" + e(m.syncError) : ""}</td><td>${m.googleUrl && /^https:\/\/([a-z0-9-]+\.)?google\.com\//i.test(m.googleUrl) ? `<a href="${e(m.googleUrl)}" target="_blank" rel="noopener noreferrer">Open Google Calendar</a>` : ""}${m.ownerId === currentUser.id ? `${!m.cancelled ? button("edit", "Edit", m.id) + button("cancel", "Cancel meeting", m.id) : ""}${m.syncStatus !== "synced" ? button("retry", "Retry sync", m.id) : ""}` : ""}</td></tr>`,
         )
         .join("") || '<tr><td colspan="4">No meetings yet.</td></tr>'
     }</tbody></table></div>`;
   }
   async function refresh(state) {
+    if (!currentUser || !canView("operations")) return;
+    const user = currentUser;
     if (state) leads = state.leads || [];
-    data = await api("/api/calendar");
+    const result = await api("/api/calendar");
+    if (currentUser !== user) return;
+    data = result;
     render();
   }
+  window.calendarReset = () => {
+    data = null;
+    leads = [];
+  };
   window.calendarRefresh = refresh;
   window.calendarMount = () => {
     render();
@@ -64,7 +89,7 @@
   function dialog(title, html, submit, handler) {
     const d = document.querySelector("#crmDialog");
     if (d.open) d.close();
-    d.innerHTML = `<div class="crm-dialog-heading"><h3>${e(title)}</h3>${button("close", "Close")}</div><form><div class="crm-form-grid">${html}</div><p role="alert" id="calendarError"></p><div class="crm-dialog-footer">${button("close", "Back")}<button class="primary-button">${e(submit)}</button></div></form>`;
+    d.innerHTML = `<div class="crm-dialog-heading"><h3 id="crmDialogTitle">${e(title)}</h3></div><form><div class="crm-form-grid">${html}</div><p role="alert" id="calendarError"></p><div class="crm-dialog-footer">${button("close", "Back")}<button class="primary-button">${e(submit)}</button></div></form>`;
     d.showModal();
     d.querySelector("form").onsubmit = async (ev) => {
       ev.preventDefault();
@@ -82,13 +107,12 @@
   }
   document.addEventListener("click", async (ev) => {
     const t = ev.target.closest("[data-calendar]");
-    if (!t) return;
+    if (!t || !currentUser || !canView("operations")) return;
     const a = t.dataset.calendar,
       id = t.dataset.id;
     t.disabled = true;
     try {
       if (a === "close") document.querySelector("#crmDialog").close();
-      if (a === "refresh") await refresh();
       if (a === "connect" || a === "reconnect")
         dialog(
           "Connect Google Calendar",

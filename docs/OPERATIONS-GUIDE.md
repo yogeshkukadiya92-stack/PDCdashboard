@@ -2,6 +2,8 @@
 
 ## શરૂ કરવાની રીત
 
+લૉગિન પછી **Operations**માંથી Team અને Operations ખોલો. Services અને CRM માટે **Home → Sales & CRM** પસંદ કરો. એડમિનને કમિશનની વિગતો **Home → Payment & Finance → Commission**માં મળશે.
+
 1. **Team → Add team member**: salesperson અને teamleaderના અલગ accounts બનાવો.
 2. **Services**: તમારી services બનાવો.
 3. **Operations → Settings & integrations → Configure**: salespersonને leader, eligible services અને maximum open leads આપો. 0 capacity એટલે unlimited; કોઈ service પસંદ ન હોય એટલે બધી services.

@@ -1,5 +1,8 @@
 /* Sales CRM UI. All authoritative data and permissions are enforced by server.js. */
 (() => {
+  const salesView = {};
+  let salesOverview, selectSalesGroup, selectedLeadIds, monthLeadIds, leadIndex, selectedReportCell;
+  let demoData, demoReports, reportRevision = 0;
   let state = {
       users: [],
       leads: [],
@@ -103,7 +106,7 @@
   }
   function modal(title, content, submit, handler) {
     const d = document.querySelector("#crmDialog");
-    d.innerHTML = `<div class="crm-dialog-heading"><h3 id="crmDialogTitle">${e(title)}</h3>${button("close", "Close")}</div><form id="crmModalForm">${content}<p id="crmFormError" role="alert"></p><div class="crm-dialog-footer">${button("close", "Cancel")}<button class="primary-button" type="submit">${e(submit)}</button></div></form>`;
+    d.innerHTML = `<div class="crm-dialog-heading"><h3 id="crmDialogTitle">${e(title)}</h3></div><form id="crmModalForm">${content}<p id="crmFormError" role="alert"></p><div class="crm-dialog-footer">${button("close", "Cancel")}<button class="primary-button" type="submit">${e(submit)}</button></div></form>`;
     d.showModal();
     d.querySelector("form").onsubmit = async (event) => {
       event.preventDefault();
@@ -123,27 +126,7 @@
   function permissions() {
     const role = currentUser.role;
     document.body.dataset.role = role;
-    document.querySelector("#signedInUser").textContent =
-      `${currentUser.name} · ${role}`;
-    document.querySelectorAll(".nav-links a").forEach((a) => {
-      a.hidden = ["salesperson", "teamleader"].includes(role)
-        ? !["view-crm", "view-sales-reports", "view-operations"].includes(
-            a.dataset.view,
-          )
-        : role === "nutritionist"
-          ? [
-              "view-crm",
-              "view-sales-reports",
-              "view-team",
-              "view-services",
-              "view-operations",
-              "view-payments",
-            ].includes(a.dataset.view)
-          : false;
-    });
-    for (const id of ["newClientButton", "exportButton", "notifyButton"])
-      document.getElementById(id).hidden = role !== "admin";
-    document.querySelector(".file-button").hidden = role !== "admin";
+    document.querySelector("#signedInUser").textContent = currentUser.name;
     document
       .querySelectorAll(".sync-panel,.form-panel")
       .forEach((el) => (el.hidden = role !== "admin"));
@@ -154,13 +137,34 @@
         ? `<div class="crm-notice">Your previous browser has ${legacyClientBackup().length} client records. Export a backup, then import them into the shared database. ${button("migrate", "Back up & import existing clients")}</div>`
         : "";
   }
+  window.resetCRMAccess = () => {
+    state = null;
+    reports = [];
+    reportTab = "salespeople";
+    analytics = null;
+    salesView.user = "";
+    selectSalesGroup = selectedLeadIds = monthLeadIds = leadIndex = selectedReportCell = null;
+    reportRevision++;
+    for (const id of ["view-team","view-services","view-crm","view-sales-reports","view-purchases",
+      "view-commission","crmDialog","clientServiceSuggestions","crmStatus","nutritionist","overviewNutritionist"])
+      document.getElementById(id)?.replaceChildren();
+  };
   async function refresh() {
     if (refreshing) return;
     refreshing = true;
     try {
-      state = await api("/api/state");
+      const next = await api("/api/state");
+      if (currentUser && currentUser.id !== next.user.id) {
+        currentUser = null;
+        applyAuthState();
+      }
+      state = next;
       currentUser = state.user;
       clients = state.clients.map(normalizeClient);
+      document.querySelector("#clientServiceSuggestions").innerHTML = state.services
+        .filter((s) => s.active)
+        .map((s) => `<option value="${e(s.name)}"></option>`)
+        .join("");
       clientServerSnapshot = structuredClone(clients);
       for (const id of ["nutritionist", "overviewNutritionist"]) {
         const control = document.getElementById(id);
@@ -174,31 +178,130 @@
         ];
         control.innerHTML = options(names, selected);
       }
-      applyAuthState();
+      const canSeeCRM = canView("crm"), canSeeReports = canView("sales-reports");
+      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js");
+      if (currentUser.role === "admin" && !demoData) {
+        const [fixture, domain] = await Promise.all([import("./sales-demo.js"),import("./crm-domain.js")]);
+        demoData = fixture.createSalesDemo();
+        demoReports = domain;
+      }
       permissions();
       render();
-      renderCRM();
+      if (canSeeCRM || canSeeReports) renderCRM();
+      else {
+        selectSalesGroup = selectedLeadIds = monthLeadIds = leadIndex = selectedReportCell = null;
+        reportRevision++;
+        document.querySelector("#view-sales-reports").replaceChildren();
+        document.querySelector("#view-crm").replaceChildren();
+      }
+      if (currentUser.role === "finance") {
+        document.querySelector("#view-purchases").innerHTML =
+          '<section class="panel crm-panel"><h3>Purchases</h3>' +
+          table(["Customer","Status","Value","Received","Balance"], state.purchases.map(s =>
+            [e(s.name), s.confirmedAt ? when(s.confirmedAt) : "Pending approval", money(s.amount), money(s.received), money(s.amount-s.received)])) + "</section>";
+        document.querySelector("#view-commission").innerHTML =
+          '<section class="panel crm-panel"><h3>Commission</h3>' +
+          table(["Customer","Salesperson","Received","Earned","Paid","Balance"], state.commissions.map(s =>
+            [e(s.name), e(s.salesperson), money(s.received), money(s.earned), money(s.paid), money(s.balance)])) + "</section>";
+      }
       renderTeam();
       renderServices();
-      renderSalesOverview();
-      if (currentUser.role !== "nutritionist")
-        await window.operationsRefresh?.(state);
-      if (currentUser.role !== "nutritionist") await loadReports();
-      switchView(
-        window.location.hash.slice(1) ||
-          (currentUser.role === "salesperson" ? "view-crm" : "view-overview"),
-      );
+      const wasMonitoring = document.querySelector("#view-monitor").classList.contains("active");
+      switchView(location.hash.slice(1), { replace: true });
+      applyAuthState();
+      if (wasMonitoring && location.hash === "#view-monitor")
+        window.monitorRefresh?.().catch(toast);
+      if (currentUser.role !== "finance") await window.operationsRefresh?.(state);
+      if (canView("sales-reports")) await loadReports();
     } finally {
       refreshing = false;
     }
   }
   window.crmRefresh = refresh;
+  function setSalesSource(source) {
+    salesView.source = source;
+    salesOverview.setPeriod(salesView,source === "demo" ? "all" : "month");
+  }
+  function switchSalesSource(source, controlId) {
+    if (currentUser.role !== "admin" || !["demo", "pdc"].includes(source)) return;
+    setSalesSource(source);
+    renderCRM();
+    loadReports().then(() => document.getElementById(controlId)?.focus({preventScroll:true})).catch(toast);
+  }
+  // The live state remains the only input to writes, finance, team and operations.
+  function salesDataset() {
+    return currentUser.role === "admin" && salesView.source === "demo" ? demoData : state;
+  }
+  function openDetailButton(id, demo) {
+    return demo
+      ? `<button class="ghost-button" type="button" data-demo-detail="${e(id)}">Open</button>`
+      : button("detail", "Open", id);
+  }
   function leadRow(l) {
-    const sale = state.sales.find((s) => s.leadId === l.id);
-    return `<tr><td><strong>${e(l.name)}</strong><small><a href="tel:${e(l.phone)}">${e(l.phone)}</a> · ${e(l.source)}</small><small>${e(l.service)} · ${e(l.priority || "Warm")} · ${state.calls.filter((c) => c.leadId === l.id).length} calls</small></td><td>${e(owner(l.assignedTo))}</td><td><span class="crm-stage">${e(l.stage)}</span>${sale && !sale.confirmedAt ? "<small>Payment confirmation pending</small>" : ""}</td><td class="${due(l) ? "crm-overdue" : ""}">${when(l.followUpAt)}</td><td><div class="crm-row-actions">${button("detail", "Open", l.id)}${!closed(l) ? button("call", "Log call", l.id) : ""}</div></td></tr>`;
+    const demo = salesView.source === "demo";
+    const {sale, calls, lastCall, salesperson} = leadIndex.get(l.id);
+    const phone = demo ? e(l.phone) : `<a href="tel:${e(l.phone)}">${e(l.phone)}</a>`;
+    const follow = l.followUpAt && !closed(l);
+    const balance = sale ? sale.amount - sale.received : 0;
+    const payment = sale ? `<small>${money(sale.received)} received</small><small class="${balance > 0 ? "crm-overdue" : "crm-paid"}">${!sale.confirmedAt ? "Awaiting approval" : balance > 0 ? money(balance) + " pending" : "Fully paid"}</small>` : "";
+    const note = l.reason || lastCall?.notes || l.notes;
+    const contribution = selectedReportCell?.contributions?.get(l.id);
+    let activity = "";
+    if (contribution != null) {
+      const unit = selectedReportCell.key === "totalCalls" ? "call" : "follow-up";
+      activity = selectedReportCell.key === "talkSeconds" ? duration(contribution) + " talk time"
+        : contribution + " " + unit + (contribution === 1 ? "" : "s");
+    }
+    return `<tr>
+      <td><strong>${e(l.name)}</strong><small>${phone}${l.city ? " · " + e(l.city) : ""}</small>
+        <small>${e(l.service)} · ${e(l.source)}</small>
+        ${activity ? `<small class="sales-contribution">${activity} in this report</small>` : ""}
+        ${selectedLeadIds && note ? `<small class="crm-lead-note">${e(note)}</small>` : ""}</td>
+      <td>${e(salesperson)}<small>${e(l.priority || "Warm")} priority</small></td>
+      <td><span class="crm-stage">${e(l.stage)}</span>
+        ${payment || `<small>${calls ? (activity ? "" : calls + (calls === 1 ? " call" : " calls") + " · ") + e(lastCall.outcome) : "No calls yet"}</small>`}</td>
+      <td class="${due(l) ? "crm-overdue" : ""}">${follow ? when(l.followUpAt) : "—"}
+        ${due(l) ? "<small>Overdue</small>" : ""}${!follow && sale?.confirmedAt ? `<small>Confirmed ${when(sale.confirmedAt)}</small>` : ""}</td>
+      <td><div class="crm-row-actions">${openDetailButton(l.id,demo)}${!demo && !closed(l) ? button("call","Log call",l.id) : ""}</div></td></tr>`;
+  }
+  function indexSalesLeads(data) {
+    const names = new Map(data.users.map(u => [u.id, u.name]));
+    leadIndex = new Map(data.leads.map(l=>[l.id, {
+      salesperson:names.get(l.assignedTo) || "Unassigned", calls:0,
+    }]));
+    for (const sale of data.sales) {
+      const entry=leadIndex.get(sale.leadId);
+      if (entry) entry.sale=sale;
+    }
+    for (const call of data.calls) {
+      const entry=leadIndex.get(call.leadId);
+      if (!entry) continue;
+      entry.calls++;
+      if (!entry.lastCall || call.createdAt > entry.lastCall.createdAt) entry.lastCall=call;
+    }
   }
   function renderCRM() {
     const el = document.querySelector("#view-crm");
+    const hasRecords = !!(state.leads.length || state.calls.length || state.sales.length);
+    if (salesView.user !== state.user.id) {
+      setSalesSource(currentUser.role === "admin" && !hasRecords ? "demo" : "pdc");
+      salesView.user = state.user.id;
+      el.replaceChildren();
+      document.querySelector("#view-sales-reports").replaceChildren();
+    } else if (currentUser.role !== "admin" || (hasRecords && !salesView.hadRecords)) {
+      if (salesView.source !== "pdc") setSalesSource("pdc");
+    }
+    salesView.hadRecords = hasRecords;
+    if (!canView("crm")) {
+      el.replaceChildren();
+      monthLeadIds = leadIndex = null;
+      return;
+    }
+    if (el.dataset.source !== salesView.source) el.replaceChildren();
+    el.dataset.source = salesView.source;
+    const data = salesDataset();
+    const demo = data === demoData;
+    indexSalesLeads(data);
     const old = {
       search: document.querySelector("#crmSearch")?.value || "",
       owner: document.querySelector("#crmOwner")?.value || "",
@@ -206,54 +309,35 @@
       follow: document.querySelector("#crmFollow")?.value || "",
       service: document.querySelector("#crmService")?.value || "",
     };
-    el.innerHTML = `<div class="crm-page-heading"><div><h2>Sales CRM</h2><p>Leads, calls and follow-ups.</p></div><div class="crm-row-actions">${currentUser.role === "admin" ? button("new-salesperson", "+ Add salesperson") + button("import-leads", "Import leads") : ""}${button("refresh", "Refresh")}${button("new-lead", "+ New Lead", "", "primary-button")}</div></div>
-    <div class="crm-metrics">${[
-      ["Total leads", state.leads.length],
-      [
-        "Calls today",
-        state.calls.filter(
-          (c) =>
-            day(c.createdAt) === today() &&
-            (currentUser.role === "admin" || c.actorId === currentUser.id),
-        ).length,
-      ],
-      ["Confirmed sales", state.sales.filter((s) => s.confirmedAt).length],
-      ["Follow-ups due", state.leads.filter(due).length],
-    ]
-      .map(
-        ([label, value]) =>
-          `<article><p>${label}</p><strong>${value}</strong></article>`,
-      )
-      .join("")}</div>
-    <section class="panel crm-panel"><h3>Leads</h3><div class="crm-filters"><label>Search leads<input id="crmSearch" placeholder="Name or mobile number" value="${e(old.search)}"></label>${
+    const isAdmin = currentUser.role === "admin";
+    const openLeads = data.leads.filter((l) => !closed(l));
+    const unassigned = openLeads.filter((l) => !l.assignedTo).length;
+    const summary = data.leads.length ? `<small>${data.leads.length} total · ${openLeads.length} open · ${data.leads.filter(due).length} overdue${isAdmin ? ` · ${unassigned} unassigned · ${data.sales.filter(s => !s.confirmedAt).length} awaiting approval` : ""}</small>` : "";
+    const {pending,confirmed} = purchaseQueue();
+    document.querySelector("#view-purchases").innerHTML = isAdmin ? pending + confirmed : "";
+    el.innerHTML = `<div class="crm-page-heading"><div><h2>1. Sales Overview</h2></div><div class="crm-row-actions">${isAdmin ? button("new-salesperson", "+ Add salesperson") + button("import-leads", "Import leads") : ""}${button("refresh", "Refresh")}${button("new-lead", "+ New Lead", "", "primary-button")}</div></div>
+    <section class="panel crm-panel" id="salesOverview" aria-label="Sales overview"></section>
+    <section class="panel crm-panel" aria-label="Leads" id="salesLeadList">
+    <div class="crm-page-heading"><h3 id="salesLeadsTitle" tabindex="-1">${demo ? "Demo leads" : "PDC leads"}</h3>${summary}<button type="button" class="ghost-button" id="salesReturn">Back to report</button></div>
+    <div id="salesSelection" hidden></div>
+    <div class="crm-filters"><label>Search leads<input id="crmSearch" type="search" placeholder="Name or mobile number" value="${e(old.search)}"></label>${
       currentUser.role === "admin"
         ? `<label>Salesperson<select id="crmOwner"><option value="">All</option>${options(
-            state.users.filter((u) => u.role === "salesperson"),
+            data.users.filter((u) => u.role === "salesperson"),
             old.owner,
           )}<option value="unassigned" ${old.owner === "unassigned" ? "selected" : ""}>Unassigned</option></select></label>`
         : ""
-    }<label>Service<select id="crmService"><option value="">All services</option>${options(state.services, old.service)}</select></label><label>Stage<select id="crmStage"><option value="">All</option>${options(stages, old.stage)}</select></label><label>Follow-up<select id="crmFollow">${options(
+    }<label>Service<select id="crmService"><option value="">All services</option>${options(data.services, old.service)}</select></label><label>Stage<select id="crmStage"><option value="">All</option>${options(stages, old.stage)}</select></label><label>Follow-up<select id="crmFollow">${options(
       [
         { id: "", name: "All" },
+        { id: "due", name: "Today & overdue" },
         { id: "today", name: "Today" },
         { id: "overdue", name: "Overdue" },
         { id: "upcoming", name: "Upcoming" },
       ],
       old.follow,
     )}</select></label></div><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Lead</th><th>Salesperson</th><th>Stage</th><th>Next follow-up (IST)</th><th>Actions</th></tr></thead><tbody id="crmLeadRows"></tbody></table></div></section>
-    <section class="panel crm-panel"><h3>Today’s and overdue follow-ups</h3><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Lead</th><th>Salesperson</th><th>Stage</th><th>Follow-up time (IST)</th><th>Actions</th></tr></thead><tbody>${
-      state.leads
-        .filter(
-          (l) =>
-            l.followUpAt &&
-            !closed(l) &&
-            (day(l.followUpAt) === today() || due(l)),
-        )
-        .sort((a, b) => a.followUpAt.localeCompare(b.followUpAt))
-        .map(leadRow)
-        .join("") ||
-      '<tr><td colspan="5" class="crm-empty">No follow-ups due today.</td></tr>'
-    }</tbody></table></div></section>${purchaseQueue()}`;
+    ${demo ? "" : pending}${!isAdmin && data.sales.some(s => s.confirmedAt) ? confirmed : ""}`;
     ["crmSearch", "crmOwner", "crmStage", "crmFollow", "crmService"].forEach(
       (id) =>
         document
@@ -263,7 +347,47 @@
             filterLeads,
           ),
     );
+    el.querySelector("#salesReturn").onclick = () => {
+      const target = el.querySelector("#salesOverview [aria-pressed=true]") || el.querySelector("#leadStatusTitle");
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"center",behavior:"instant"});
+    };
+    selectSalesGroup = salesOverview.mountSalesOverview(el.querySelector("#salesOverview"), data, salesView, showSalesGroup, switchSalesSource);
+  }
+  function showSalesGroup(label, ids, move, statuses, drill, monthIds) {
+    const selected = document.querySelector("#salesSelection");
+    const panel = document.querySelector("#salesLeadList");
+    selectedLeadIds = ids ? new Set(ids) : null;
+    monthLeadIds = monthIds ? new Set(monthIds) : null;
+    selectedReportCell = drill;
+    const title = panel.querySelector("#salesLeadsTitle");
+    const heading = salesView.source === "demo" ? "Demo leads" : "PDC leads";
+    title.textContent = monthLeadIds ? heading + " · " + salesOverview.monthLabel(salesView.month) : heading;
+    selected.hidden = !selectedLeadIds;
+    panel.querySelector(".crm-page-heading small")?.toggleAttribute("hidden",!!selectedLeadIds || !!monthLeadIds);
+    selected.replaceChildren();
+    if (selectedLeadIds) {
+      const statusPicker = salesView.status
+        ? `<select aria-label="Lead status" id="salesGroupStatus">${options(statuses.map(s=>({id:s.id,name:s.name+" ("+s.ids.length+")"})),salesView.status)}</select>`
+        : `<strong>${e(label)}</strong>`;
+      selected.innerHTML = `${statusPicker}
+        <span id="salesResultCount" role="status"></span>
+        <button type="button" class="ghost-button" data-sales-clear>Clear</button>`;
+      const picker = selected.querySelector("select");
+      if (picker) picker.onchange = () => selectSalesGroup(picker.value);
+      selected.querySelector("[data-sales-clear]").onclick = () => {
+        selectSalesGroup();
+        document.querySelector("#crmSearch").focus({preventScroll:true});
+      };
+      if (move) {
+        for (const control of panel.querySelectorAll(".crm-filters :is(input,select)")) control.value = "";
+      }
+    }
     filterLeads();
+    if (move && selectedLeadIds) {
+      panel.querySelector("h3").focus({preventScroll:true});
+      panel.scrollIntoView({block:"start",behavior:"instant"});
+    }
   }
   function filterLeads() {
     const q = (document.querySelector("#crmSearch")?.value || "").toLowerCase(),
@@ -271,8 +395,12 @@
       service = document.querySelector("#crmService").value,
       stage = document.querySelector("#crmStage").value,
       follow = document.querySelector("#crmFollow").value;
-    const filtered = state.leads.filter(
+    const data = salesDataset();
+    // Activity can include older leads. Clear returns to just this month's new leads.
+    const visibleIds = selectedLeadIds || monthLeadIds;
+    const filtered = data.leads.filter(
       (l) =>
+        (!visibleIds || visibleIds.has(l.id)) &&
         `${l.name} ${l.phone} ${l.service} ${l.source}`
           .toLowerCase()
           .includes(q) &&
@@ -285,15 +413,23 @@
         (!follow ||
           (l.followUpAt &&
             !closed(l) &&
-            (follow === "today"
+            (follow === "due"
+              ? day(l.followUpAt) === today() || due(l)
+              : follow === "today"
               ? day(l.followUpAt) === today()
               : follow === "overdue"
                 ? due(l)
                 : new Date(l.followUpAt) > new Date()))),
     );
+    if (follow) filtered.sort((a, b) => a.followUpAt.localeCompare(b.followUpAt));
+    const count = document.querySelector("#salesResultCount");
+    if (count) count.textContent = filtered.length + (filtered.length === 1 ? " lead" : " leads");
+    const empty = selectedLeadIds?.size === 0 ? "No leads contributed to this figure."
+      : !selectedLeadIds && monthLeadIds?.size === 0 ? "No leads were created this month. Choose another month."
+      : data.leads.length ? "Adjust your filters to see more leads." : "Add your first lead to start tracking calls.";
     document.querySelector("#crmLeadRows").innerHTML =
       filtered.map(leadRow).join("") ||
-      `<tr><td colspan="5" class="crm-empty"><strong>${state.leads.length ? "No matching leads." : "No leads yet."}</strong><p>${state.leads.length ? "Adjust your filters to see more leads." : "Add your first lead to start tracking calls."}</p></td></tr>`;
+      `<tr><td colspan="5" class="crm-empty"><strong>${data.leads.length ? "No matching leads." : "No leads yet."}</strong><p>${empty}</p></td></tr>`;
   }
   function leadForm(id) {
     const l = state.leads.find((l) => l.id === id) || {
@@ -302,7 +438,7 @@
       assignedTo: currentUser.role === "salesperson" ? currentUser.id : "",
     };
     modal(
-      id ? "Edit lead" : "New lead",
+      id ? "Edit lead" : salesView.source === "demo" ? "New lead in PDC CRM" : "New lead",
       `<div class="crm-form-grid">${fields("Name", input("name", l.name, "text", 'required maxlength="120"'))}${fields("Mobile number", input("phone", l.phone, "tel", "required"))}${fields("City", input("city", l.city))}${fields(
         "Service of interest",
         select(
@@ -395,27 +531,99 @@
         .filter((c) => c.leadId === id)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const d = document.querySelector("#crmDialog");
-    d.innerHTML = `<div class="crm-dialog-heading"><div><h3 id="crmDialogTitle">${e(l.name)}</h3><a href="tel:${e(l.phone)}">${e(l.phone)}</a></div>${button("close", "Close")}</div><dl class="crm-detail-grid"><div><dt>Salesperson</dt><dd>${e(owner(l.assignedTo))}</dd></div><div><dt>Stage</dt><dd>${e(l.stage)}</dd></div><div><dt>Source</dt><dd>${e(l.source)}</dd></div><div><dt>Service</dt><dd>${e(l.service)}</dd></div><div><dt>City</dt><dd>${e(l.city) || "—"}</dd></div><div><dt>Next follow-up (IST)</dt><dd>${when(l.followUpAt)}</dd></div></dl><p>${e(l.notes)}</p>${l.sourceDetails ? `<p><strong>Campaign / source details:</strong> ${e(l.sourceDetails)}</p>` : ""}${l.reason ? `<p><strong>Reason:</strong> ${e(l.reason)}</p>` : ""}<div class="crm-row-actions">${button("add-note", "Add activity note", id)}<button type="button" class="ghost-button" data-ops="message" data-id="${e(id)}">WhatsApp follow-up</button>${l.stage !== "Purchased" ? button("edit-lead", "Edit lead", id) : ""}${!closed(l) ? button("call", "Log call", id) : ""}${!sale && !closed(l) ? button("sale", "Record purchase", id, "primary-button") : ""}</div>${sale ? `<section class="crm-purchase"><h4>${sale.confirmedAt ? "Confirmed purchase" : "Payment confirmation pending"}</h4><p>${e(sale.plan)} · ${sale.months} months · ${e(sale.nutritionist || sale.deliveryOwner || "No delivery leader assigned")}</p><p>Service: ${money(sale.amount)} · Received: ${money(sale.received)} · Pending: ${money(sale.amount - sale.received)}</p>${!sale.confirmedAt && currentUser.role === "admin" ? button("confirm-sale", "Confirm purchase", id, "primary-button") + button("cancel-sale", "Cancel pending purchase", id) : ""}${sale.confirmedAt && !sale.clientId && currentUser.role === "admin" && sale.received < sale.amount ? button("add-payment", "Record payment", id) : ""}</section>` : ""}${activityTimeline(id)}<h4>Call history (${calls.length}) · ${duration(calls.reduce((n, c) => n + (c.durationSeconds || 0), 0))} total</h4><div class="crm-timeline">${calls.map((c) => `<article><strong>${e(c.outcome)}</strong><small>Stage: ${e(c.stage || "—")} · Duration: ${c.durationSeconds == null ? "Not recorded" : duration(c.durationSeconds)}</small><small>${when(c.createdAt)} · ${e(c.actorName)}</small><p>${e(c.notes)}</p><button type="button" class="ghost-button" data-ops="insight" data-id="${e(c.id)}">Recording & summary</button>${c.summary ? `<p><strong>AI summary — review for accuracy:</strong> ${e(c.summary)}</p>` : ""}${c.reason ? `<p><strong>Reason:</strong> ${e(c.reason)}</p>` : ""}${c.followUpAt ? `<small>Next follow-up: ${when(c.followUpAt)}</small>` : ""}</article>`).join("") || "<p>No calls logged yet.</p>"}</div>`;
+    d.innerHTML = `<div class="crm-dialog-heading"><div><h3 id="crmDialogTitle">${e(l.name)}</h3><a href="tel:${e(l.phone)}">${e(l.phone)}</a></div>${button("close", "Close")}</div><dl class="crm-detail-grid"><div><dt>Salesperson</dt><dd>${e(owner(l.assignedTo))}</dd></div><div><dt>Stage</dt><dd>${e(l.stage)}</dd></div><div><dt>Source</dt><dd>${e(l.source)}</dd></div><div><dt>Service</dt><dd>${e(l.service)}</dd></div><div><dt>City</dt><dd>${e(l.city) || "—"}</dd></div><div><dt>Next follow-up (IST)</dt><dd>${when(l.followUpAt)}</dd></div></dl>${l.notes ? `<p>${e(l.notes)}</p>` : ""}${l.sourceDetails ? `<p><strong>Campaign / source details:</strong> ${e(l.sourceDetails)}</p>` : ""}${l.reason ? `<p><strong>Reason:</strong> ${e(l.reason)}</p>` : ""}<div class="crm-row-actions">${button("add-note", "Add activity note", id)}${canView("operations") ? `<button type="button" class="ghost-button" data-ops="message" data-id="${e(id)}">WhatsApp follow-up</button>` : ""}${l.stage !== "Purchased" ? button("edit-lead", "Edit lead", id) : ""}${!closed(l) ? button("call", "Log call", id) : ""}${!sale && !closed(l) ? button("sale", "Record purchase", id, "primary-button") : ""}</div>${sale ? `<section class="crm-purchase"><h4>${sale.confirmedAt ? "Confirmed purchase" : "Payment confirmation pending"}</h4><p>${e(sale.plan)} · ${sale.months} months · ${e(sale.nutritionist || sale.deliveryOwner || "No delivery leader assigned")}</p><p>Service: ${money(sale.amount)} · Received: ${money(sale.received)} · Pending: ${money(sale.amount - sale.received)}</p>${!sale.confirmedAt && currentUser.role === "admin" ? button("confirm-sale", "Confirm purchase", id, "primary-button") + button("cancel-sale", "Cancel pending purchase", id) : ""}${sale.confirmedAt && !sale.clientId && currentUser.role === "admin" && sale.received < sale.amount ? button("add-payment", "Record payment", id) : ""}</section>` : ""}${activityTimeline(id)}<h4>Call history (${calls.length}) · ${duration(calls.reduce((n, c) => n + (c.durationSeconds || 0), 0))} total</h4><div class="crm-timeline">${calls.map((c) => `<article><strong>${e(c.outcome)}</strong><small>Stage: ${e(c.stage || "—")} · Duration: ${c.durationSeconds == null ? "Not recorded" : duration(c.durationSeconds)}</small><small>${when(c.createdAt)} · ${e(c.actorName)}</small><p>${e(c.notes)}</p>${canView("operations") ? `<button type="button" class="ghost-button" data-ops="insight" data-id="${e(c.id)}">Recording & summary</button>` : ""}${c.summary ? `<p><strong>AI summary — review for accuracy:</strong> ${e(c.summary)}</p>` : ""}${c.reason ? `<p><strong>Reason:</strong> ${e(c.reason)}</p>` : ""}${c.followUpAt ? `<small>Next follow-up: ${when(c.followUpAt)}</small>` : ""}</article>`).join("") || "<p>No calls logged yet.</p>"}</div>`;
     d.showModal();
   }
-  async function loadReports() {
-    const from = document.querySelector("#reportFrom")?.value || "",
-      to = document.querySelector("#reportTo")?.value || "",
+  function demoLeadDetail(id) {
+    if (!demoData || salesDataset() !== demoData) return;
+    const lead = demoData.leads.find(l => l.id === id);
+    if (!lead) return;
+    const {salesperson, sale} = leadIndex.get(id);
+    const calls = demoData.calls.filter(c => c.leadId === id);
+    const events = [
+      ...demoData.activities.filter(a => a.leadId === id),
+      ...calls.map(c=>({
+        ...c, type:c.outcome + (c.durationSeconds ? " · " + duration(c.durationSeconds) : ""), text:c.notes,
+      })),
+    ].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+    const summary = [
+      ["Lead status",salesOverview.leadStatusName(lead,sale,calls)],["Salesperson",salesperson],
+      ["Product",lead.service],["Source",lead.source],
+      ["Created (IST)",when(lead.createdAt)],["Next follow-up (IST)",when(lead.followUpAt)],
+    ];
+    const dialog = document.querySelector("#crmDialog");
+    dialog.innerHTML = `<div class="crm-dialog-heading">
+      <div><small class="demo-caption">Demo lead · Read only</small>
+        <h3 id="crmDialogTitle">${e(lead.name)}</h3>
+        <small>${e(lead.phone)} · ${e(lead.city)}</small></div>${button("close","Close")}</div>
+      <dl class="crm-detail-grid">${summary.map(([label,value])=>`<div><dt>${label}</dt><dd>${e(value)}</dd></div>`).join("")}</dl>
+      ${sale ? `<section class="demo-balances">${[["Booked",sale.amount],["Received",sale.received],["Pending",sale.amount-sale.received]]
+        .map(([name,amount])=>`<div><small>${name}</small><strong>${money(amount)}</strong></div>`).join("")}</section>` : ""}
+      <h4>Notes</h4><p>${e(lead.notes)} ${e(lead.reason)}</p>
+      <h4>Calls & activity</h4><div class="crm-timeline">${events.map(event=>
+        `<article><strong>${e(event.type.replace("followup_", "Follow-up ").replaceAll("_"," "))}</strong>
+          <small>${when(event.createdAt)} · ${e(event.actorName)}</small><p>${e(event.text)}</p></article>`
+      ).join("")}</div>`;
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+  async function loadReports(range) {
+    if (!canView("sales-reports")) return;
+    const revision = ++reportRevision;
+    const view = document.querySelector("#view-sales-reports");
+    const data = salesDataset();
+    const demo = data === demoData;
+    if (view.dataset.source !== salesView.source) {
+      view.replaceChildren();
+      view.dataset.source = salesView.source;
+    }
+    // Carry a monthly selection across both views. Other custom dates stay local to Reports.
+    const month = salesView.month;
+    if (!range && (month || view.querySelector("#reportMonth")?.value)) {
+      range = salesOverview.dateRange(salesView.period,month);
+    }
+    const from = range ? range.from || "" : document.querySelector("#reportFrom")?.value || "",
+      to = range ? range.to || "" : document.querySelector("#reportTo")?.value || "",
       person = document.querySelector("#reportOwner")?.value || "",
       serviceId = document.querySelector("#reportService")?.value || "",
       source = document.querySelector("#reportSource")?.value || "";
-    const query = new URLSearchParams({
-      from,
-      to,
-      salesperson: person,
-      serviceId,
-      source,
-    });
-    [reports, analytics] = await Promise.all([
-      api(`/api/reports?${query}`),
-      api(`/api/analytics?${query}`),
-    ]);
+    const filters = {from,to,salesperson:person,serviceId,source};
+    if (demo) {
+      const {users,leads,calls,sales,services,activities} = data;
+      reports = demoReports.salesReport(users,leads,calls,sales,filters);
+      analytics = demoReports.analyticsReport(users,leads,calls,sales,services,filters,activities);
+    } else {
+      const query = new URLSearchParams(filters);
+      const result = await Promise.all([
+        api(`/api/reports?${query}`),
+        api(`/api/analytics?${query}`),
+      ]);
+      if (revision !== reportRevision || !currentUser || currentUser.id !== data.user.id) return;
+      [reports,analytics] = result;
+    }
+    const datasetSelect = currentUser.role === "admin" ?
+      `<select id="reportMode" aria-label="Sales report data">${options([
+        {id:"pdc",name:"PDC CRM"},{id:"demo",name:"Demo leads"},
+      ],salesView.source)}</select>` : "";
     const t = analytics.totals;
+    // The reports API returns all-date workload. Monthly uses the same lead IDs as
+    // Complete Lead Status, narrowed further by the detailed report filters.
+    if (month && canView("crm")) {
+      const dueByOwner = new Map();
+      t.unworked = t.overdue = 0;
+      for (const lead of data.leads) {
+        if (!monthLeadIds.has(lead.id) || closed(lead) ||
+            (person && lead.assignedTo !== person) ||
+            (serviceId && lead.serviceId !== serviceId) ||
+            (source && lead.source !== source)) continue;
+        if (!leadIndex.get(lead.id).calls) t.unworked++;
+        if (due(lead)) {
+          t.overdue++;
+          dueByOwner.set(lead.assignedTo,(dueByOwner.get(lead.assignedTo) || 0) + 1);
+        }
+      }
+      for (const row of reports) row.due = dueByOwner.get(row.id) || 0;
+    }
     const summary = metrics([
       ["Call attempts", t.attempts],
       ["Confirmed purchases", t.confirmed],
@@ -426,17 +634,18 @@
       ["Pending collection", money(t.pending)],
       ["Talk time recorded", duration(t.talkTimeSeconds)],
     ]);
-    document.querySelector("#view-sales-reports").innerHTML =
-      `<div class="crm-page-heading"><div><h2>Sales reports</h2><p>Understand who worked each lead, what happened and which services converted.</p></div><div class="crm-row-actions">${currentUser.role === "admin" ? button("new-salesperson", "+ Add salesperson") : ""}${button("analytics-export", "Export current table")}</div></div>${summary}
-      <section class="panel crm-panel"><div class="crm-row-actions crm-periods">${button("period-today", "Today")}${button("period-week", "This week")}${button("period-month", "This month")}${button("period-all", "All time")}</div>
+    view.innerHTML =
+      `<div class="crm-page-heading"><div><h2>Sales reports${month ? " · " + salesOverview.monthLabel(month) : ""}</h2><p>${month ? t.leads + " new leads" : "Current workload"} · ${t.unworked} open leads without calls · ${t.overdue} overdue follow-ups</p></div><div class="crm-row-actions">${datasetSelect}${button("analytics-export", "Export current table")}</div></div>${summary}
+      <section class="panel crm-panel"><div class="crm-row-actions crm-periods">${button("period-today", "Today")}${button("period-week", "This week")}${button("period-month", "This month")}${button("period-all", "All time")}
+        <label class="sales-month-field">Monthly ${salesOverview.monthInput("reportMonth",month)}</label></div>
       <div class="crm-filters"><label>From<input id="reportFrom" type="date" value="${e(from)}"></label><label>To<input id="reportTo" type="date" value="${e(to)}"></label>${
         currentUser.role === "admin"
           ? `<label>Salesperson<select id="reportOwner"><option value="">All salespeople and admin activity</option>${options(
-              state.users.filter((u) => u.role === "salesperson"),
+              data.users.filter((u) => u.role === "salesperson"),
               person,
             )}</select></label>`
           : ""
-      }<label>Service<select id="reportService"><option value="">All services</option>${options(state.services, serviceId)}</select></label><label>Source<select id="reportSource"><option value="">All sources</option>${options([...new Set(state.leads.map((l) => l.source))].sort(), source)}</select></label>${button("report-refresh", "Apply filters", "", "primary-button")}</div>
+      }<label>Service<select id="reportService"><option value="">All services</option>${options(data.services, serviceId)}</select></label><label>Source<select id="reportSource"><option value="">All sources</option>${options([...new Set(data.leads.map((l) => l.source))].sort(), source)}</select></label>${button("report-refresh", "Apply filters", "", "primary-button")}</div>
       <div class="crm-row-actions crm-periods" aria-label="Report tables">${[
         ["salespeople", "Salespeople"],
         ["services", "Services"],
@@ -453,9 +662,16 @@
           ),
         )
         .join("")}</div><div id="reportTable"></div>
-      <p class="crm-help">Dates use IST. Lead counts use creation dates; calls use call dates; purchases use confirmation dates. A person buying two services counts as two purchases and one unique person. Collections reflect the current balance of purchases in this period. Missing call duration is excluded from talk time. Lead conversion uses leads created in the period; call conversion uses distinct connected leads in the period. Admin calls appear in service/source totals and the call log, while the salesperson table lists salespeople only.</p></section>
-      <div class="crm-notice">Current workload: ${t.unworked} open leads with no calls · ${t.overdue} follow-ups overdue. These counts are not limited by report dates.</div>`;
-    renderReportTable();
+      <details class="crm-help"><summary>How the report is calculated</summary>
+      <p>Dates use IST. Leads use creation dates, calls use call dates and purchases use confirmation dates. ${month ? "Workload counts leads created in the selected month." : "Current workload includes all dates."} Two services bought by one person count as two purchases and one buyer. Collections show the current balance for purchases in the selected period.</p>
+      <p>Talk time excludes calls without a recorded duration. Lead conversion uses leads created in the period. Call conversion uses distinct connected leads. Admin calls appear in service and source totals and the call log. The salesperson table covers salespeople only.</p></details></section>`;
+    view.querySelector("#reportMode")?.addEventListener("change",event=>switchSalesSource(event.target.value,"reportMode"));
+    salesOverview.bindMonthInput(view.querySelector("#reportMonth"),salesView,() => {
+      renderCRM();
+      loadReports(salesOverview.dateRange(salesView.period,salesView.month))
+        .then(() => view.querySelector("#reportMonth")?.focus({preventScroll:true})).catch(toast);
+    });
+    renderReportTable(data);
   }
   function reportData() {
     if (reportTab === "salespeople")
@@ -591,8 +807,10 @@
       ids: analytics.calls.map((c) => c.leadId),
     };
   }
-  function renderReportTable() {
-    const { headers, rows, ids } = reportData();
+  function renderReportTable(data) {
+    const leadIds = new Set(data.leads.map(l=>l.id));
+    const { headers, rows, ids: detailIds } = reportData();
+    const ids = canView("crm") && detailIds;
     document.querySelector("#reportTable").innerHTML = table(
       headers.concat(ids ? ["Details"] : []),
       rows.map((r, i) =>
@@ -601,21 +819,22 @@
           .concat(
             ids
               ? [
-                  ids[i] && state.leads.some((l) => l.id === ids[i])
-                    ? button("detail", "Open", ids[i])
+                  ids[i] && leadIds.has(ids[i])
+                    ? openDetailButton(ids[i],data === demoData)
                     : "—",
                 ]
               : [],
           ),
       ),
+      false,
     );
   }
   const duration = (seconds) =>
     `${Math.floor((seconds || 0) / 60)}m ${Math.round((seconds || 0) % 60)}s`;
   const metrics = (entries) =>
     `<div class="crm-metrics">${entries.map(([label, value]) => `<article><p>${e(label)}</p><strong>${e(value)}</strong></article>`).join("")}</div>`;
-  const table = (headers, rows) =>
-    `<div class="crm-table-wrap"><table class="crm-table"><thead><tr>${headers.map((h) => `<th>${e(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${headers.length}" class="crm-empty">No records match this view.</td></tr>`}</tbody></table></div>`;
+  const table = (headers, rows, stackOnMobile = true) =>
+    `<div class="crm-table-wrap"><table class="crm-table${stackOnMobile ? " crm-records" : ""}"><thead><tr>${headers.map((h) => `<th>${e(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td data-col="${e(headers[i])}">${c}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${headers.length}" class="crm-empty">No records match this view.</td></tr>`}</tbody></table></div>`;
   function activityTimeline(id) {
     const entries = (state.activities || [])
       .filter((a) => a.leadId === id)
@@ -624,7 +843,7 @@
   }
   function purchaseQueue() {
     const sales = state.sales.filter((s) => !s.confirmedAt);
-    return `<section class="panel crm-panel"><h3>Purchases awaiting admin approval (${sales.length})</h3>${table(
+    const pending = sales.length ? `<section class="panel crm-panel"><h3>Purchases awaiting admin approval (${sales.length})</h3>${table(
       ["Lead", "Service", "Salesperson", "Amount", "Received", "Review"],
       sales.map((s) => [
         e(state.leads.find((l) => l.id === s.leadId)?.name || "Lead"),
@@ -634,7 +853,8 @@
         money(s.received),
         button("detail", "Review purchase", s.leadId),
       ]),
-    )}</section><section class="panel crm-panel"><h3>Confirmed service purchases</h3>${table(
+    )}</section>` : "";
+    const confirmed = `<section class="panel crm-panel"><h3>Confirmed service purchases</h3>${table(
       [
         "Lead",
         "Service",
@@ -656,11 +876,12 @@
           button("detail", "Open", s.leadId),
         ]),
     )}</section>`;
+    return {pending, confirmed};
   }
   function renderServices() {
     if (currentUser.role !== "admin") return;
     document.querySelector("#view-services").innerHTML =
-      `<div class="crm-page-heading"><div><h2>Services</h2><p>Add every service you sell, with a default price, duration and delivery leader.</p></div>${button("new-service", "+ Add service", "", "primary-button")}</div><section class="panel crm-panel">${table(
+      `<div class="crm-page-heading"><h2>Services</h2>${button("new-service", "+ Add service", "", "primary-button")}</div><section class="panel crm-panel">${table(
         [
           "Service",
           "Type",
@@ -679,7 +900,7 @@
           s.active ? "Active" : "Archived",
           button("edit-service", "Edit", s.id),
         ]),
-      )}<p class="crm-help">PDC counselling purchases create a client and monthly meeting schedule. General services are tracked in CRM with their own purchase, delivery leader and payments. Archive a service to stop new lead intake while retaining its reports.</p></section>`;
+      )}<details class="crm-help"><summary>Service types and archiving</summary><p>PDC counselling purchases create a client and a monthly meeting schedule. CRM tracks general services, delivery leaders and payments. Archived services stay in reports and stop accepting new leads.</p></details></section>`;
   }
   function serviceForm(id) {
     const s = state.services.find((s) => s.id === id) || {
@@ -921,37 +1142,233 @@
     };
   }
 
-  function renderSalesOverview() {
-    if (currentUser.role !== "admin") {
-      document.querySelector("#salesOverview")?.remove();
-      return;
+  const roleScope = {
+    coach: "Only clients assigned to this coach are visible. Use Assign clients in Team or Profile & link in Client Monitoring.",
+    salesperson: "Salespeople can access their assigned leads and their own sales activity.",
+    finance: "Accounts staff can access financial records. Coaching notes and food photos stay private.",
+    manager: "Operations managers can monitor all clients and manage coaching assignments.",
+    nutritionist: "Nutritionists can access clients assigned to them as nutritionist or coach.",
+    teamleader: "Team leaders can access their team’s sales and clients assigned to them for monitoring.",
+    admin: "Admins have full access, including team accounts and permissions. You cannot downgrade an admin here.",
+  };
+  const memberFields = () =>
+    fields("Name", input("name", "", "text", 'required maxlength="120"')) +
+    fields("Email", input("email", "", "email", 'required autocomplete="off"'));
+  const initialPassword = () => fields("Initial password",
+    input("password", "", "password", 'required minlength="5" maxlength="200" autocomplete="new-password"'));
+
+  function teamAccount(member) {
+    if (currentUser.role !== "admin" || member?.role === "admin") return;
+    const { roles, labels } = state.pageCatalog;
+    const initialRole = member?.role || "coach";
+    const choices = Object.keys(roleScope).map(id => ({
+      id, name: id === "salesperson" ? "Sales (Salesperson)" : id === "finance" ? "Accounts (Finance)" : roleNames[id],
+    }));
+    modal(
+      member ? "Permissions · " + member.name : "Add team member",
+      `<div class="crm-form-grid team-login">
+        ${member ? `<div class="team-email">Login email<strong>${e(member.email)}</strong></div>` : memberFields()}
+        ${fields("Role", select("role", choices, initialRole))}
+        ${member ? "" : initialPassword()}
+      </div>
+      <p id="teamScope"></p>
+      <div class="team-access-title"><h4>Page permissions</h4><span id="teamAccessCount" role="status"></span></div>
+      <div id="teamPages"></div>
+      ${member ? "<p>Saving a change signs this member out. New permissions apply at the next login.</p>" : ""}`,
+      member ? "Save permissions" : "Create account",
+      async (data) => {
+        const pages = selectedPages();
+        if (!pages.length) throw new Error("Choose at least one page.");
+        if (member && member.role === data.role && pages.length === member.pages.length &&
+            pages.every(page => member.pages.includes(page))) {
+          showToast("Permissions unchanged.");
+          return;
+        }
+        const path = member ? "/api/users/" + member.id : "/api/users";
+        await api(path, {
+          method: member ? "PATCH" : "POST",
+          body: JSON.stringify({ ...data, pages }),
+        });
+        showToast(member ? "Permissions saved." : "Team member created.");
+      },
+    );
+    const form = document.querySelector("#crmModalForm");
+    const role = form.elements.role;
+    const panel = form.querySelector("#teamPages");
+    const boxes = () => [...panel.querySelectorAll('[name="pages"]')];
+    const selectedPages = () => boxes().filter(box => box.checked).map(box => box.value);
+    const count = form.querySelector("#teamAccessCount");
+    function updateCount() {
+      const n = selectedPages().length;
+      count.textContent = n ? `${n} of ${roles[role.value].length} selected` : "Choose at least one page";
+      count.classList.toggle("team-empty", !n);
+      form.querySelector("#crmFormError").textContent = "";
     }
-    let el = document.querySelector("#salesOverview");
-    if (!el) {
-      el = document.createElement("section");
-      el.id = "salesOverview";
-      el.className = "panel crm-panel";
-      document.querySelector("#view-overview").prepend(el);
+    function renderPages() {
+      const key = role.value;
+      const available = roles[key];
+      const selected = key === member?.role ? member.pages : state.pageCatalog.defaults[key];
+      const fixed = key === "admin";
+      const needsMonitor = key === "coach" || key === "manager";
+      const groups = new Map();
+      for (const id of available) {
+        const group = id === "monitor" || id.startsWith("monitor-") ? "Client Monitoring" :
+          ["crm", "sales-reports", "services"].includes(id) ? "Sales & CRM" :
+          ["payments", "installments", "purchases", "commission"].includes(id) ? "Payment & Finance" : "Operations";
+        const required = id === "monitor" && needsMonitor;
+        const locked = fixed || required || (id.startsWith("monitor-") && !selected.includes("monitor"));
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(`<label><input type="checkbox" name="pages" value="${e(id)}"
+          ${selected.includes(id) ? "checked" : ""} ${locked ? "disabled" : ""}>
+          <span>${e(labels[id])}${required ? " <small>(required)</small>" : ""}</span></label>`);
+      }
+      form.querySelector("#teamScope").textContent = roleScope[key];
+      panel.innerHTML = [...groups].map(([title, items]) =>
+        `<fieldset><legend>${title}</legend><div class="team-page-grid">${items.join("")}</div></fieldset>`,
+      ).join("") + (fixed ? `<label class="team-admin-confirm"><input type="checkbox" required>
+        I confirm this account should have full admin access.</label>` : "");
+      updateCount();
     }
-    el.innerHTML = `<div class="crm-page-heading"><div><h3>Sales operations</h3><p>${state.services.filter((s) => s.active).length} active services · ${salespeople().length} active salespeople · ${state.leads.filter((l) => !l.assignedTo && !closed(l)).length} leads awaiting assignment</p></div><div class="crm-row-actions">${button("open-crm", "Open CRM")}${button("open-reports", "View reports", "", "primary-button")}</div></div>${metrics(
-      [
-        ["Open leads", state.leads.filter((l) => !closed(l)).length],
-        [
-          "Calls today",
-          state.calls.filter((c) => day(c.createdAt) === today()).length,
-        ],
-        [
-          "Confirmed purchases",
-          state.sales.filter((s) => s.confirmedAt).length,
-        ],
-        ["Awaiting approval", state.sales.filter((s) => !s.confirmedAt).length],
-      ],
-    )}`;
+    role.addEventListener("change", renderPages);
+    panel.addEventListener("change", event => {
+      if (event.target.value === "monitor") {
+        for (const box of boxes().filter(b => b.value.startsWith("monitor-"))) {
+          if (!event.target.checked) {
+            box.dataset.restore = String(box.checked);
+            box.checked = false;
+          } else box.checked = box.dataset.restore === "true";
+          box.disabled = !event.target.checked;
+        }
+      }
+      updateCount();
+    });
+    renderPages();
   }
+
+  async function copyLoginLink(member) {
+    if (currentUser.role !== "admin" || !member?.active) return;
+    const url = location.origin + location.pathname + "#login-" + member.role;
+    const localOnly = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+    const note = localOnly ? " This link works only on this computer." : "";
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("Login link copied." + note);
+    } catch {
+      const dialog = document.querySelector("#crmDialog");
+      dialog.innerHTML = `<h3 id="crmDialogTitle">${e(roleNames[member.role])} login</h3>
+        <p>Copy the selected link manually.${note}</p>
+        <label>Login link<input readonly value="${e(url)}"></label>
+        <div class="crm-dialog-footer">${button("close", "Close")}</div>`;
+      dialog.showModal();
+      dialog.querySelector("input").select();
+    }
+  }
+  window.openCoachAssignments = async id => {
+    const coach = state.users.find(u => u.id === id && u.active && u.role === "coach");
+    if (!coach || !canView("team")) return;
+    const list = await api("/api/coach-assignments");
+    if (!canView("team")) return;
+    const owners = new Map(state.users.map(u => [u.id,u.name]));
+    const selected = new Set(list.filter(c => c.coachId === id).map(c => c.id));
+    const changed = c => (c.coachId === id) !== selected.has(c.id);
+    const moved = c => c.coachId && c.coachId !== id && selected.has(c.id);
+    modal("Assign clients · " + coach.name, `
+      <p>Only selected clients will be visible to this coach. Uncheck a client to remove access.</p>
+      <div class="coach-search">
+        <label>Search clients<input id="coachSearch" type="search" autocomplete="off" placeholder="Name or phone"></label>
+        <label>Show<select id="coachFilter">
+          <option value="all">All clients</option><option value="selected">Selected clients</option>
+          <option value="free">No coach</option><option value="other">Other coaches</option>
+        </select></label>
+      </div>
+      <div class="coach-clients" id="coachClients" role="group" aria-label="Client assignments"></div>
+      <p id="coachCount" role="status"></p>`, "Save assignments", async () => {
+      const changes = list.filter(changed).map(c => ({
+        clientId:c.id, expectedCoachId:c.coachId, assigned:selected.has(c.id),
+      }));
+      if (!changes.length) return;
+      const {updated} = await api("/api/coach-assignments", {
+        method:"POST", body:JSON.stringify({ coachId:id, changes }),
+      });
+      showToast(updated === 1 ? "Client assignment updated." : updated + " client assignments updated.");
+    });
+    const form = document.querySelector("#crmModalForm");
+    const search = form.querySelector("#coachSearch"), filter = form.querySelector("#coachFilter");
+    const box = form.querySelector("#coachClients"), count = form.querySelector("#coachCount");
+    const save = form.querySelector("[type=submit]");
+    function updateCount() {
+      const moves = list.filter(moved).length;
+      save.disabled = !list.some(changed);
+      count.textContent = selected.size + " of " + list.length + " selected" +
+        (moves ? " · " + moves + (moves === 1 ? " client will move" : " clients will move") + " from another coach." : "");
+    }
+    function showList() {
+      const term = search.value.trim().toLowerCase();
+      const matches = list.filter(c => {
+        if (term && !(c.name + " " + (c.phone || "")).toLowerCase().includes(term)) return false;
+        if (filter.value === "selected") return selected.has(c.id);
+        if (filter.value === "free") return !c.coachId;
+        if (filter.value === "other") return c.coachId && c.coachId !== id;
+        return true;
+      });
+      box.innerHTML = matches.map(c => {
+        const label = !c.coachId ? "No coach" : c.coachId === id ? "Assigned here" : owners.get(c.coachId) || "Another coach";
+        return `<label>
+          <input type="checkbox" value="${e(c.id)}" aria-label="${e(c.name)}" ${selected.has(c.id) ? "checked" : ""}>
+          <span>${e(c.name)}<small>${e([c.phone,c.status].filter(Boolean).join(" · "))}</small></span>
+          <small>${e(label)}</small>
+        </label>`;
+      }).join("") || `<p>${list.length ? "No clients match this filter." : "Add a client in Operations to assign them here."}</p>`;
+      updateCount();
+    }
+    box.onchange = ({target}) => {
+      if (target.checked) selected.add(target.value);
+      else selected.delete(target.value);
+      updateCount();
+    };
+    search.oninput = filter.onchange = showList;
+    search.onkeydown = event => { if (event.key === "Enter") event.preventDefault(); };
+    showList();
+    search.focus();
+  };
   function renderTeam() {
-    if (currentUser.role !== "admin") return;
-    document.querySelector("#view-team").innerHTML =
-      `<div class="crm-page-heading"><div><h2>Team</h2><p>Separate accounts and access for your team.</p></div><div class="crm-row-actions">${button("change-password", "Change my password")}${button("new-user", "+ Add team member", "", "primary-button")}</div></div><section class="panel crm-panel"><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${state.users.map((u) => `<tr><td>${e(u.name)}</td><td>${e(u.email)}</td><td>${e(u.role)}</td><td>${u.active ? "Active" : "Disabled"}</td><td><div class="crm-row-actions">${button("reset-password", "Reset password", u.id)}${u.id !== currentUser.id ? button("toggle-user", u.active ? "Disable" : "Enable", u.id) : ""}</div></td></tr>`).join("")}</tbody></table></div></section><section class="panel crm-panel"><div class="crm-page-heading"><h3>Data backup</h3>${button("backup", "Export CRM & clients")}</div><p>Download leads, calls, purchases and clients as a JSON backup. Back up the persistent database volume separately to preserve user accounts.</p></section><section class="panel crm-panel"><h3>CallFlow connection</h3><p>Connect the CallFlow PDC app with the same team email and password. Assigned leads, call outcomes, notes and follow-ups sync with this dashboard.</p><p>Connector URL: <strong>${e(location.origin)}/api/callflow/</strong><br>Connector ID: <strong>pdc-dashboard</strong></p><p>Confirm purchases here after checking payment.</p></section><section class="panel crm-panel"><h3>Recent changes</h3><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Time (IST)</th><th>Team member</th><th>Change</th></tr></thead><tbody>${state.audit.map((a) => `<tr><td>${when(a.created_at)}</td><td>${e(owner(a.actor_id))}</td><td>${e(a.action.replaceAll("_", " "))}</td></tr>`).join("") || '<tr><td colspan="3" class="crm-empty">Changes appear here as your team works.</td></tr>'}</tbody></table></div></section>`;
+    if (currentUser.role !== "admin") return document.querySelector("#view-team").replaceChildren();
+    const members = state.users.map((u) => [
+      `<strong>${e(u.name)}</strong><small>${e(u.email)}</small>`,
+      `<div class="team-role">${e(roleNames[u.role])}${u.active ?
+        `<button type="button" aria-label="Copy login link" title="Copy login link" data-crm="copy-login" data-id="${e(u.id)}">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M10 14l4-4m-1-4 2-2a4.2 4.2 0 0 1 6 6l-4 4a4.2 4.2 0 0 1-6 0m0 4-2 2a4.2 4.2 0 0 1-6-6l4-4a4.2 4.2 0 0 1 6 0"/>
+          </svg></button>` : ""}</div>
+        <small>${u.role === "admin" ? "Full access" : u.pages.length + " of " + state.pageCatalog.roles[u.role].length + " pages"}</small>`,
+      `<span class="team-status ${u.active ? "enabled" : ""}">${u.active ? "Active" : "Disabled"}</span>`,
+      `<div class="crm-row-actions team-actions">
+        ${u.role !== "admin" ? button("permissions", "Permissions", u.id) : ""}
+        ${u.active && u.role === "coach" ?
+          `<button type="button" class="ghost-button" data-crm="assign-clients" data-id="${e(u.id)}">Assign clients <span aria-hidden="true">${e(u.assignedCount ?? 0)}</span></button>` : ""}
+        ${button("reset-password", "Reset password", u.id)}
+        ${u.id === currentUser.id ? "" : button("toggle-user", u.active ? "Disable" : "Enable", u.id)}
+      </div>`,
+    ]);
+    document.querySelector("#view-team").innerHTML = `
+      <div class="crm-page-heading"><div><h2>Team</h2><p>Manage individual logins, page permissions and coach assignments.</p></div>${button("new-user", "+ Add team member", "", "primary-button")}</div>
+      <section class="panel crm-panel">
+        ${table(["Team member", "Role", "Status", "Actions"], members)}
+        <div class="crm-backup">
+          <span>JSON backup includes leads, calls, purchases and clients. Back up the database separately to keep user accounts.</span>
+          ${button("backup", "Export CRM & clients")}
+        </div>
+        <details class="crm-help">
+          <summary>Connect CallFlow</summary>
+          <p>Use your team email and password to sync leads, calls, notes and follow-ups. Confirm purchases in PDC after verifying payment.</p>
+          <p>Connector URL <strong>${e(location.origin)}/api/callflow/</strong><br>Connector ID <strong>pdc-dashboard</strong></p>
+        </details>
+      </section>
+      <details class="panel crm-panel crm-audit">
+        <summary>Recent changes</summary>
+        ${state.audit.length ? table(["Time (IST)", "Team member", "Change"], state.audit.map((a) =>
+          [when(a.created_at), e(owner(a.actor_id)), e(a.action.replaceAll("_", " "))])) : "<p>No changes yet.</p>"}
+      </details>`;
   }
   function download(data, name, type) {
     const link = document.createElement("a");
@@ -962,6 +1379,8 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   document.addEventListener("click", async (event) => {
+    const demoButton = event.target.closest("[data-demo-detail]");
+    if (demoButton) return demoLeadDetail(demoButton.dataset.demoDetail);
     const target = event.target.closest("[data-crm]");
     if (!target) return;
     event.preventDefault();
@@ -980,6 +1399,7 @@
           "sale",
           "detail",
           "new-user",
+          "permissions",
           "new-salesperson",
           "new-service",
           "edit-service",
@@ -997,8 +1417,6 @@
       if (action === "call") callForm(id);
       if (action === "sale") saleForm(id);
       if (action === "detail") detail(id);
-      if (action === "open-crm") switchView("view-crm");
-      if (action === "open-reports") switchView("view-sales-reports");
       if (action === "refresh") await refresh();
       if (action === "new-service") serviceForm();
       if (action === "edit-service") serviceForm(id);
@@ -1009,7 +1427,7 @@
       }
       if (action === "analytics-export") {
         const { headers, rows } = reportData();
-        exportCSV(headers, rows, `pdc-${reportTab}-${today()}.csv`);
+        exportCSV(headers, rows, `pdc-${salesView.source === "demo" ? "demo-" : ""}${reportTab}-${salesView.month || today()}.csv`);
       }
       if (action === "add-note")
         modal(
@@ -1060,28 +1478,24 @@
         );
       }
       if (action.startsWith("period-")) {
-        const date = new Date(`${today()}T12:00:00+05:30`);
-        let from = today();
-        if (action === "period-week") {
-          date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
-          from = day(date);
+        const period = action.slice("period-".length);
+        if (salesView.month) {
+          salesOverview.setPeriod(salesView,period);
+          renderCRM();
         }
-        if (action === "period-month") from = today().slice(0, 8) + "01";
-        document.querySelector("#reportFrom").value =
-          action === "period-all" ? "" : from;
-        document.querySelector("#reportTo").value =
-          action === "period-all" ? "" : today();
-        await loadReports();
+        await loadReports(salesOverview.dateRange(period));
       }
       if (action === "report-refresh") {
-        state = await api("/api/state");
-        if (
-          document.querySelector("#reportFrom").value >
-            document.querySelector("#reportTo").value &&
-          document.querySelector("#reportTo").value
-        )
-          throw new Error("From date must be before To date.");
-        await loadReports();
+        if (salesView.source !== "demo") state = await api("/api/state");
+        const from = document.querySelector("#reportFrom").value;
+        const to = document.querySelector("#reportTo").value;
+        if (to && from > to) throw new Error("From date must be before To date.");
+        if (salesView.month) {
+          const range = salesOverview.dateRange(salesView.period,salesView.month);
+          if (range.from !== from || range.to !== to) salesOverview.setPeriod(salesView,"all");
+          renderCRM();
+        }
+        await loadReports({from,to});
       }
       if (action === "confirm-sale") {
         if (
@@ -1096,10 +1510,19 @@
         if (currentUser) await refresh();
         showToast("Purchase confirmed.");
       }
-      if (action === "new-user" || action === "new-salesperson")
+      if (action === "new-user") teamAccount();
+      if (action === "copy-login") await copyLoginLink(state.users.find(u => u.id === id));
+      if (action === "permissions") {
+        const member = state.users.find(u => u.id === id);
+        if (member) teamAccount(member);
+      }
+      if (action === "assign-clients" && currentUser.role === "admin")
+        await window.openCoachAssignments(id);
+      if (action === "new-salesperson")
         modal(
-          action === "new-salesperson" ? "Add salesperson" : "Add team member",
-          `<div class="crm-form-grid">${fields("Name", input("name", "", "text", "required"))}${fields("Email", input("email", "", "email", "required"))}${action === "new-salesperson" ? '<input type="hidden" name="role" value="salesperson">' : fields("Role", select("role", ["salesperson", "teamleader", "nutritionist", "admin"], "salesperson"))}${fields("Initial password", input("password", "", "password", 'required minlength="5" autocomplete="new-password"'))}</div><p>Each salesperson signs in with their own email and password at this dashboard URL. They can access their assigned leads and personal sales reports.</p>${action === "new-user" ? "<p>Nutritionist accounts appear in the client assignment list and can read only their assigned clients.</p>" : ""}`,
+          "Add salesperson",
+          `<div class="crm-form-grid">${memberFields()}<input type="hidden" name="role" value="salesperson">${initialPassword()}</div>
+            <p>Salespeople sign in with their email and password. Change their page permissions in Team.</p>`,
           "Create account",
           async (b) => {
             await api("/api/users", {
@@ -1257,6 +1680,7 @@
   });
   async function init() {
     try {
+      await meetingPlanReady;
       const status = await api("/api/auth/status");
       if (!status.configured) {
         document
@@ -1275,6 +1699,9 @@
     }
   }
   window.addEventListener("pdc:view", (event) => {
+    if (event.detail !== "view-crm" && selectedLeadIds) selectSalesGroup?.();
+    if (event.detail === "view-monitor")
+      window.monitorRefresh?.().catch(toast);
     if (
       currentUser &&
       [
@@ -1283,6 +1710,9 @@
         "view-services",
         "view-team",
         "view-operations",
+        "view-purchases",
+        "view-commission",
+        "view-payments",
       ].includes(event.detail) &&
       !refreshing
     )

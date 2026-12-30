@@ -2,6 +2,55 @@
 
 Run the dashboard with the Node.js server or deploy its Dockerfile in Coolify. See the Sales CRM deployment section below. GitHub Pages and opening index.html directly cannot run the authenticated CRM.
 
+## Team logins and page permissions
+
+1. As an admin, open **Operations → Team → + Add team member**. Give each person a unique email and initial password, select a role and review the checked pages. Choose **Create account**.
+2. For a coach, select **Assign clients**, check the clients and choose **Save assignments**. Uncheck a client to remove access. Moving a client takes them out of the previous coach's view. Assignments leave paused and stopped plans on hold.
+3. Use **Permissions** to change the role or pages later. Saving a change ends that member's sessions. They must sign in again. **Reset password** and **Disable** also end sessions.
+4. Use **Copy login link** beside the role to copy the matching sign-in page. The general login detects the role from the account. A role link still requires the matching account and password. A link beginning with `127.0.0.1` works only on the server computer. Other devices need a reachable HTTPS deployment.
+
+| Login | Available access |
+| --- | --- |
+| [Admin](http://127.0.0.1:3000/#login-admin) | Full access including Team. Admin permissions are fixed. |
+| [Coach](http://127.0.0.1:3000/#login-coach) | Only explicitly assigned clients. Live is required and includes daily statuses, weight summaries and star ratings. The other eight monitoring options can be changed individually. |
+| [Sales](http://127.0.0.1:3000/#login-salesperson) | Assigned leads and the salesperson's own activity. Choose CRM, Sales reports and Operations separately. |
+| [Accounts](http://127.0.0.1:3000/#login-finance) | Choose Payments, Installments, Purchases and Commission separately. Coaching notes and meal photos stay private. |
+
+New accounts start with the role defaults. **Meetings** is an additional, optional permission for coaches, nutritionists and operations managers. Existing page selections are retained. The server checks page access and client assignments on requests, including direct links, reports and downloads.
+
+## Monthly PDC meetings
+
+Open **Operations → Meetings** or select the meeting count in **Client Monitoring → Live** or **Overview**. Each plan includes one meeting per month. A three-month plan with one completed meeting shows **1/3 done**. Pending and missed appointments do not count as done. History, Live, Overview and Meetings use the same client records.
+
+1. Select a client to see the entire plan. The first date comes from the client record. Suggested dates keep the original day of the month when possible and use the last day of shorter months.
+2. Select a day in the calendar, choose **Schedule meeting**, confirm the monthly slot, time in India and duration, then save. A planned slot has no booked time. A pending slot with a time is **Booked**. PDC checks for overlapping pending bookings for that client or scheduler.
+3. Open an entry in the list to reschedule it or change its status to **Done** or **Missed**. **Clear booking** removes the time and returns the meeting to the plan. Other slots retain their dates. Paused and stopped plans block scheduling. Remove any existing external Google event separately if needed.
+4. Use **Google Calendar** for optional [one-way sync setup](docs/MEETINGS-GOOGLE.md). Without server configuration, open a saved booking and choose **Add to Google Calendar** for a one-time draft or **Download .ics** for a manual import. Linked calendar updates and manual copies are independent.
+
+## Personal Client Monitoring V1.0
+
+[ગુજરાતી માર્ગદર્શિકા](docs/CLIENT-MONITORING-GU.md) · [Local monitor](http://127.0.0.1:3000/#view-monitor)
+
+Open **Operations → Client Monitoring**. The monitor reads the existing PDC client master. Admins create accounts in Team. Admins and operations managers can assign staff in **Profile & link**, record consent and issue a private check-in link. Local loopback links work only on the server computer. Use an authorized, reachable HTTPS origin for other devices. A link is a bearer credential. The client must reopen the original link after reloading the browser. Links expire at plan end or after 30 days. Replacing a link revokes the previous one.
+
+- **Live → Client / plan** shows the plan length, current day, days left and start and end dates under each name. Both dates count. For 1 January through 31 March 2026, 5 January is **Day 5/90** with 85 days left. The count follows calendar dates in India, including weekends and 29 February.
+- On today's date, admins and operations managers can choose **Pause / Stop** in Live or manage service in Progress or the client profile. Confirming either action freezes the day count, blocks check-ins, suspends coaching reminders and revokes both private links. Held clients stay red in Live and are excluded from active totals. History and payments remain available.
+- Choose **Resume / Stop** for a paused client or **Resume service** for a stopped client. Resuming preserves the day number and extends the plan end by the number of days on hold. Issue new links as needed. Review any existing meeting dates because they remain on their original schedule. Older pauses without a recorded date start counting from the upgrade date.
+- Staff may record meals manually or upload photos after consent. Clients upload through their own link. The portal scales images locally. The default aggregate photo quota is 1024 MiB. Set `MONITOR_PHOTO_LIMIT_MB` to adjust it. Deleting an unlinked client removes the associated monitoring history and photos.
+- A server timer calculates pending tasks every minute. Configure IST deadlines and escalation in Settings. Earlier follow-ups begin on the first monitored day and can catch up 31 days after an outage. Staff notes on follow-ups stay out of client views.
+- Browser push is optional and requires permission. Web Push delivery needs internet connectivity and browser support. Configure `VAPID_SUBJECT` with the operator's HTTPS contact URL or mailto URI for deployment. Keep the VAPID signing key in the private SQLite volume. Subscriptions receive generic text only.
+- Daily and Monday-to-selected-date reports share calculations with Excel and PDF exports. Historical team views use current assignments and feedback frequency. The multilingual assistant uses an offline nearest-neighbour text classifier and a restricted set of read-only calculations. It sends no queries or health records to an external AI provider.
+- In **Live**, **Starting weight** comes from the profile. Admins and managers can select the value to edit it. If absent, the first recorded weight in the plan is marked **First log**. Select **Current weight** to save a weekly weigh-in separately. **Last** shows the most recent earlier reading while the week's update is missing.
+- **Star review** beside **Form** shows overall satisfaction for the selected week. Select it to read the full review and feedback. A dash means no form was received. **Not rated** means a submitted form has no satisfaction score.
+- Open **Live monitor → Weekly review** or **Reports → Weekly**. The report counts meals for the selected day and weekly check-ins through that date. Choose a coach to filter the report and its downloads. Select a weight category or feedback count to open the clients in that group.
+- Use **Weekly → Save weekly feedback** to record the form and any newly entered weight together. **Save weight** also works separately. The report compares each active client's weight with the previous calendar week and lists missing comparisons separately. Total and average reductions include only clients whose weight fell.
+- **Overall satisfaction** uses a 1–5 scale. The percentage is the unrounded mean divided by five, displayed as a whole percent. Ratings of 1–3 are flagged for review. A legacy form without this rating still counts as received and is excluded from the mean. **Coach support** remains a separate measure.
+- In **Weekly check-ins**, enter a weight directly and select **Save**. The row shows whether the current weight came from the client or a manual update. This does not complete a pending form or change any existing reviews.
+- Use [Preview form](http://127.0.0.1:3000/weekly-form.html#preview) to try the client questionnaire without saving. For a real submission, an admin or operations manager chooses **Form link → Create form link** after recording consent, copies the link before closing, and shares it privately. Use a reachable HTTPS deployment to collect replies from other devices.
+- Each form link is independent of the full check-in portal. It shows the client's name and current week, and accepts one response per week until it expires (up to 30 days or plan end). Anyone with the link can submit for this client. **Replace form link** invalidates the previous form link. **Revoke form link** stops future submissions. Pausing monitoring or withdrawing consent revokes both kinds of link.
+- Weight, overall satisfaction and coach support are required on the dedicated form. The written review, feedback for the coach and habit questions are optional. One submission saves the weight and answers together. **View response** shows the answers. Later manual weight corrections leave feedback intact.
+- New monitoring tables, images and private credentials are excluded from existing JSON exports. Back up the complete SQLite database using SQLite's online backup command, store the copy privately and test the restore. Never put the database or backups in the public static directory.
+
 ## Features
 
 - Client name, phone, plan months, start date, end date, and next PDC meeting tracking
@@ -48,6 +97,27 @@ Use `Load Sheet` to pull the latest Google Sheet records back into the dashboard
 
 The dashboard now runs a Node.js 24+ server with a shared SQLite database. Browser-only authentication has been replaced with server-verified accounts, hashed passwords, HttpOnly sessions and role permissions. CRM features include lead assignment, phone-and-service deduplication, call histories, follow-up queues, purchase approval, automatic PDC client creation, salesperson reports, CSV exports and an audit trail.
 
+### Sales overview
+
+Open **Sales & CRM → CRM** for lead status, calling, follow-ups and payments. When the CRM is empty, admins see **Demo leads** for all dates. This read-only dataset contains 147 fictional leads with masked phones, 110 calls, 35 completed follow-ups and 15 purchases. All figures come from these records. Dates are relative to the day the demo loads. No demo records enter the live database, payment ledger or client list. CFL is not connected.
+
+Try **Complete Lead Status → Converted – Payment Pending → Sneha Patel → Open**. Seven leads have an outstanding balance. Sneha's ₹15,000 booking has ₹11,500 received and ₹3,500 pending. Her detail view includes the enquiry, call attempts, completed follow-up and purchase. Change the status above the list to compare other groups, or use **Back to report** to return to the selected figure.
+
+The admin data selector switches **CRM** and **Sales Reports** together. Adding the first real lead switches to **PDC CRM**. Staff accounts use their authorized PDC records. New leads and imports always go to PDC. When exporting the current table from demo reports, the filename includes `demo` and only fictional data is exported.
+
+Select **Monthly** in the CRM period menu and pick a month and year. The selection carries over to **Sales Reports**, where you can also change it. Past months include every day of the month. The current month runs through today in IST. **Complete Lead Status**, overdue follow-ups and the default lead list show the current state of leads created that month. The other CRM presets, including **This month**, retain the full current workload.
+
+Select a figure to see the matching leads and use **Clear** to return to the list for the selected period. Calls and confirmed purchases use their own dates, so they may include older leads. Receipts include payments to date on those purchases. Multiple confirmed purchases by the same mobile number count as one converted client. Completed follow-ups display a dash in PDC because PDC only stores the next follow-up date.
+
+Use **Jump to…** for the four reports below the overview or the PDC lead list.
+
+Select any number in **Salesperson Performance**, **Product-Wise Business** or **Lead Source Report** to open the matching lead list. This includes the product totals. Each lead appears once. For calls, talk time and completed follow-ups, each lead shows its contribution for the chosen salesperson and period. Received amounts include leads with a positive receipt. Pending amounts include only leads with a balance. Zero opens an empty list. A dash means the metric is unavailable. **Back to report** returns to the selected number.
+
+- **Complete Lead Status** assigns one status per lead. Pending means no contact attempt. Unanswered calls and invalid numbers appear in Not Connected. Deferred leads appear in Decision Pending. A proposal or a hot lead after contact indicates high interest. Purchases awaiting approval stay in Payment Pending until confirmed. Select a row to see the matching leads.
+- **Salesperson Performance** compares current assigned leads, calls by the person who logged them and confirmed purchases by the recorded salesperson. Unassigned leads have their own column.
+- **Product-Wise Business** groups new leads and confirmed purchases by service. Each buyer counts once per product and once across all products in the total.
+- **Lead Source Report** groups new leads, conversions and receipts by acquisition source. A purchase retains its recorded source even if a lead changes later.
+
 ### Coolify deployment
 
 Before switching production to this version:
@@ -74,7 +144,7 @@ Before switching production to this version:
 
 ### Local development and verification
 
-Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and optionally `PORT` / `DATA_DIR`, then run `npm start`. No third-party server packages are required. Do not commit passwords or the data directory.
+Install dependencies with `npm ci` under Node.js 24 or newer. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and optionally `PORT` / `DATA_DIR`, then run `HOST=127.0.0.1 npm start` for a loopback-only server. Do not commit passwords or the data directory.
 
 Run `npm test` for the lead/call/purchase flow, duplicate prevention, account restrictions, payment reporting, session revocation, origin protection, optimistic client updates, and IST/distinct-person report calculations.
 

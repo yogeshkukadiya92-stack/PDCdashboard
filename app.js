@@ -4,6 +4,11 @@ const seedVersionStorageKey = "pdc-dashboard-seed-version";
 const authStorageKey = "pdc-dashboard-authenticated";
 const authSessionKey = "pdc-dashboard-session-authenticated";
 let currentUser = null;
+const roleNames = {admin:"Admin", coach:"Coach", salesperson:"Sales", finance:"Accounts",
+  manager:"Operations manager", teamleader:"Team leader", nutritionist:"Nutritionist"};
+function canView(page) {
+  return !!currentUser?.pages?.includes(page);
+}
 let clientServerSnapshot = [];
 const legacyStorageKeys = [];
 const renewalReminderWindowDays = 20;
@@ -109,6 +114,7 @@ const elements = {
   clientForm: document.querySelector("#clientForm"),
   clientId: document.querySelector("#clientId"),
   clientName: document.querySelector("#clientName"),
+  clientServiceName: document.querySelector("#clientServiceName"),
   phone: document.querySelector("#phone"),
   planMonths: document.querySelector("#planMonths"),
   serviceAmount: document.querySelector("#serviceAmount"),
@@ -157,7 +163,40 @@ const elements = {
 function isAuthenticated() {
   return Boolean(currentUser);
 }
+function showLoginRole() {
+  const key = location.hash.startsWith("#login-") ? location.hash.slice(7) : "";
+  const role = Object.hasOwn(roleNames,key) ? key : "";
+  document.querySelector("#loginRole").value = role;
+  document.querySelector("#loginTitle").textContent = role ? roleNames[role] + " login" : "Login";
+}
 function applyAuthState() {
+  if (!currentUser && document.body.classList.contains("is-authenticated")) {
+    closeDashboardMenus();
+    closeClientEditor();
+    window.closeCheckin?.();
+    window.monitorReset?.();
+    window.meetingsReset?.();
+    window.closePdcTools?.();
+    window.operationsReset?.();
+    window.resetCRMAccess?.();
+    clients = [];
+    clientServerSnapshot = [];
+    selectedClientId = "";
+    elements.paymentForm.reset();
+    elements.searchInput.value = "";
+    elements.statusFilter.selectedIndex = 0;
+    document.querySelector("#homeAccount").textContent = "";
+    document.querySelector("#accountName").textContent = "";
+    document.querySelector("#signedInUser").textContent = "";
+    render();
+    document.querySelector("#crmDialog").close();
+    document.querySelector("#dashboardHome").hidden = true;
+    document.querySelector(".sidebar").hidden = true;
+    document.querySelector(".app-shell").hidden = true;
+    delete document.body.dataset.role;
+    history.replaceState(null, "", "#home");
+  }
+  if (!currentUser) showLoginRole();
   document.body.classList.remove("auth-pending");
   document.body.classList.toggle("is-authenticated", isAuthenticated());
   if (window.lucide) lucide.createIcons();
@@ -183,17 +222,20 @@ async function handleLogin(event) {
   const button = elements.loginForm.querySelector('button[type="submit"]');
   button.disabled = true;
   try {
-    await api("/api/auth/login", {
+    const role = document.querySelector("#loginRole").value;
+    const {user} = await api("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({
         email: elements.loginEmail.value.trim(),
         password: elements.loginPassword.value,
         remember: elements.rememberLogin.checked,
+        ...(role ? {role} : {}),
       }),
     });
     elements.loginPassword.value = "";
+    const first = role && role !== "admin" && sectionLinks.find(link => user.pages.includes(link.dataset.view.slice(5)));
+    history.replaceState(null, "", first ? first.hash : "#home");
     await window.crmRefresh();
-    showToast("Login successful.");
   } catch (error) {
     showToast(error.message);
   } finally {
@@ -257,8 +299,14 @@ function mergeClientLists(existingClients, incomingClients) {
     const existing = client.id
       ? byIdentity.get(client.id)
       : existingClients.find(item => identityFor(item) === identityFor(client));
-    const merged = normalizeClient({ ...client, id: existing?.id || client.id,
-      revision: existing?.revision || 0 });
+    const incoming = { ...client, id: existing?.id || client.id, revision: existing?.revision || 0 };
+    // Keep payment imports working without letting an older sheet restart service.
+    if (isServiceHeld(existing?.status)) {
+      for (const key of ["status", "lifecycle", "servicePeriods", "planMonths", "startDate",
+        "endDate", "meetingDate", "meetings", "followUpDate"]) incoming[key] = existing[key];
+    }
+    if (existing?.meetings?.some(m => m.time) && !client.meetings) incoming.meetings = existing.meetings;
+    const merged = normalizeClient(incoming);
     byIdentity.set(merged.id, merged);
   });
 
@@ -303,9 +351,7 @@ function normalizeClient(client) {
     serviceAmount: Number(client.serviceAmount || 0),
     receivedAmount: Number(client.receivedAmount || 0),
     nutritionist: normalizeNutritionist(client.nutritionist || client.leader),
-    lifecycle:
-      client.lifecycle ||
-      (client.endDate && dateDiffInDays(client.endDate) < 0 ? "old" : "active"),
+    lifecycle: lifecycleFor(client),
     paymentMode: client.paymentMode || "Online",
     status: client.status || "Active",
     followUpDate: client.followUpDate || "",
@@ -314,10 +360,11 @@ function normalizeClient(client) {
 
   normalized.endDate =
     normalized.endDate ||
-    planEndDate(normalized.startDate, normalized.planMonths);
+    (normalized.startDate ? planEndDate(normalized.startDate, normalized.planMonths) : "");
   normalized.payments = normalizePayments(normalized);
   normalized.receivedAmount = receivedFor(normalized);
-  normalized.meetings = normalizeMeetings(normalized);
+  normalized.meetings = normalizeMeetings(client);
+  if (!client.planMonths && normalized.meetings.length) normalized.planMonths = normalized.meetings.length;
   normalized.meetingDate =
     nextMeetingFor(normalized)?.date ||
     normalized.meetingDate ||
@@ -348,39 +395,11 @@ function normalizePayments(client) {
   ];
 }
 
-function normalizeMeetings(client) {
-  const generated = generateMonthlyMeetings(client);
-  const existing = Array.isArray(client.meetings) ? client.meetings : [];
-  return generated.map((meeting, index) => {
-    const match =
-      existing.find(
-        (item) => item.id === meeting.id || item.date === meeting.date,
-      ) || existing[index];
-    return {
-      ...meeting,
-      id: match?.id || meeting.id,
-      date: match?.date || meeting.date,
-      status: match?.status || meeting.status,
-      notes: match?.notes || "",
-      weight: match?.weight || "",
-      goal: match?.goal || "",
-    };
-  });
-}
-
-function generateMonthlyMeetings(client) {
-  const start =
-    client.meetings?.[0]?.date || client.meetingDate || client.startDate;
-  const months = Math.max(Number(client.planMonths || 1), 1);
-  return Array.from({ length: months }, (_, index) => ({
-    id: `meeting-${index + 1}-${start}`,
-    date: addCalendarMonths(start, index),
-    status: "Pending",
-    notes: "",
-    weight: "",
-    goal: "",
-  }));
-}
+// Share the slot and month-end rules used by the server, Live and the calendar.
+let normalizeMeetings;
+const meetingPlanReady = import("./meeting-plan.js").then(module => {
+  normalizeMeetings = module.monthlyMeetings;
+});
 
 function formatCurrency(value) {
   return new Intl.NumberFormat("en-IN", {
@@ -445,20 +464,33 @@ function pendingFor(client) {
   return Math.max(Number(client.serviceAmount || 0) - receivedFor(client), 0);
 }
 
+function isServiceHeld(status) {
+  return status === "Paused" || status === "Stopped";
+}
+
 function isPlanExpired(client) {
-  return Boolean(client.endDate) && dateDiffInDays(client.endDate) < 0;
+  return !isServiceHeld(client.status) && Boolean(client.endDate) && dateDiffInDays(client.endDate) < 0;
 }
 
 function lifecycleFor(client) {
   return client.lifecycle || (isPlanExpired(client) ? "old" : "active");
 }
 
+function inActiveList(client) {
+  return !isServiceHeld(client.status) && lifecycleFor(client) === "active";
+}
+
+function inOldList(client) {
+  return !isServiceHeld(client.status) && lifecycleFor(client) === "old";
+}
+
 function planLabel(months) {
   const count = Number(months || 1);
-  return count === 1 ? "One Time" : `${count} Month`;
+  return count === 1 ? "One time" : `${count} months`;
 }
 
 function nextMeetingFor(client) {
+  if (isServiceHeld(client.status)) return;
   const pending = (client.meetings || [])
     .filter((meeting) => meeting.status === "Pending")
     .sort(
@@ -466,8 +498,7 @@ function nextMeetingFor(client) {
     );
   return (
     pending.find((meeting) => dateDiffInDays(meeting.date) >= 0) ||
-    pending[0] ||
-    client.meetings?.at(-1)
+    pending[0]
   );
 }
 
@@ -483,13 +514,15 @@ function getMeetingBadge(days) {
 }
 
 function getStatusBadge(status) {
+  if (isServiceHeld(status))
+    return `<span class="badge danger service-status">Service ${status.toLowerCase()}</span>`;
   const className =
     status === "Completed"
       ? "success"
-      : status === "Paused" || status === "Interested"
+      : status === "Interested"
         ? "warning"
         : "";
-  return `<span class="badge ${className}">${status}</span>`;
+  return `<span class="badge ${className}">${escapeHtml(status)}</span>`;
 }
 
 function getMeetingStatusBadge(status) {
@@ -512,23 +545,19 @@ function render() {
   renderToday();
   renderSyncStatus();
   renderMetrics();
-  renderNutritionistOverview();
-  renderClients();
-  renderReminders();
-  renderClientBuckets();
-  renderDetails();
-  renderPayments();
+  // On sign-out, clear the rendered lists with the empty client array.
+  if (!currentUser || canView("overview")) renderNutritionistOverview();
+  if (!currentUser || canView("reminders")) {
+    renderReminders();
+    renderClientBuckets();
+  }
+  if (!currentUser || canView("clients")) renderClients();
+  if (!currentUser || canView("history") || canView("installments")) renderDetails();
+  if (!currentUser || canView("payments")) renderPayments();
+  for (const action of document.querySelectorAll('[data-action="profile"], [data-action="installments"]')) {
+    action.hidden = !canView(action.dataset.action === "profile" ? "history" : "installments");
+  }
   if (window.lucide) lucide.createIcons();
-}
-
-function isMeetingInCurrentMonth(meeting) {
-  if (!meeting?.date) return false;
-  const meetingDate = new Date(`${meeting.date}T00:00:00`);
-  const now = new Date();
-  return (
-    meetingDate.getMonth() === now.getMonth() &&
-    meetingDate.getFullYear() === now.getFullYear()
-  );
 }
 
 function selectedOverviewNutritionist() {
@@ -550,24 +579,61 @@ function clientsForNutritionist(nutritionist = selectedOverviewNutritionist()) {
 }
 
 function meetingsThisMonthFor(client) {
-  return (client.meetings || []).filter(isMeetingInCurrentMonth)
+  if (isServiceHeld(client.status)) return [];
+  // Keep the month boundary aligned with the Meetings calendar in India.
+  const month = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7);
+  return (client.meetings || []).filter(m => m.date?.slice(0, 7) === month)
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function nutritionistOverviewDate(client) {
-  return meetingsThisMonthFor(client)[0]?.date || nextMeetingFor(client)?.date || "9999-12-31";
+  const next = nextMeetingFor(client);
+  return meetingsThisMonthFor(client)[0]?.date || (next?.status === "Pending" && next.date) || "9999-12-31";
 }
+
+function hasClientPhone(client) {
+  return /\d/.test(client.phone || "");
+}
+
+function contactButton(client, action, icon, label, className = "ghost-button small") {
+  if (isServiceHeld(client.status) || !hasClientPhone(client)) return "";
+  return `<button type="button" class="${className}" data-action="${action}" data-id="${escapeHtml(client.id)}"><i data-lucide="${icon}"></i>${label}</button>`;
+}
+
+function overviewMeetingTotal(people, total, summaryId) {
+  const month = people.flatMap(meetingsThisMonthFor);
+  const done = month.filter(m => m.status === "Done").length;
+  const booked = month.filter(m => m.status === "Pending" && m.time).length;
+  const missed = month.filter(m => m.status === "Missed").length;
+  const unbooked = month.length - done - booked - missed;
+  total.textContent = month.length;
+  document.getElementById(summaryId).textContent = month.length ? [
+    `${done} done`, booked && `${booked} booked`, unbooked && `${unbooked} to book`, missed && `${missed} missed`,
+  ].filter(Boolean).join(" · ") : "";
+}
+
+function overviewMeetingProgress(client, next) {
+  if (!client.meetings.length) return "";
+  const done = client.meetings.filter(m => m.status === "Done").length;
+  const label = `${done}/${client.meetings.length} ${client.meetings.length === 1 ? "meeting" : "meetings"} done`;
+  if (!canView("meetings") || isServiceHeld(client.status)) return `<b>${label}</b>`;
+  return `<button type="button" data-overview-meetings="${escapeHtml(client.id)}" data-date="${escapeHtml(next?.date || "")}"
+    aria-label="${escapeHtml(client.name)} · ${label} · Open meeting calendar">${label}</button>`;
+}
+
+document.querySelector("#view-overview").addEventListener("click", event => {
+  const target = event.target.closest("[data-overview-meetings]");
+  if (!target || !canView("meetings")) return;
+  if (target.dataset.overviewMeetings) window.openClientMeetings(target.dataset.overviewMeetings, target.dataset.date);
+  else window.openClientMeetings();
+});
 
 function renderNutritionistOverview() {
   if (!elements.overviewNutritionist) return;
   const nutritionist = selectedOverviewNutritionist();
   const selectedClients = clientsForNutritionist(nutritionist);
-  const activeClients = selectedClients.filter(
-    (client) => lifecycleFor(client) === "active",
-  );
-  const oldClients = selectedClients.filter(
-    (client) => lifecycleFor(client) === "old",
-  );
+  const activeClients = selectedClients.filter(inActiveList);
+  const oldClients = selectedClients.filter(inOldList);
   const meetingClients = selectedClients.filter(
     (client) => meetingsThisMonthFor(client).length > 0,
   );
@@ -575,12 +641,10 @@ function renderNutritionistOverview() {
   elements.nutritionistTotalClients.textContent = selectedClients.length;
   elements.nutritionistActiveClients.textContent = activeClients.length;
   elements.nutritionistOldClients.textContent = oldClients.length;
-  elements.nutritionistMonthMeetings.textContent = selectedClients.reduce(
-    (total, client) => total + meetingsThisMonthFor(client).length, 0,
-  );
+  overviewMeetingTotal(selectedClients, elements.nutritionistMonthMeetings, "nutritionistMeetingSummary");
+  document.getElementById("overviewMeetingsLink").hidden = !canView("meetings");
   elements.nutritionistClientTitle.textContent = `${nutritionist} Clients`;
-  elements.shareNutritionistMeetingsButton.disabled =
-    meetingClients.length === 0;
+  elements.shareNutritionistMeetingsButton.hidden = meetingClients.length === 0;
 
   elements.nutritionistClientList.innerHTML =
     selectedClients
@@ -590,23 +654,27 @@ function renderNutritionistOverview() {
           ? `<h4 class="nutritionist-date-heading">${date === "9999-12-31" ? "No meeting scheduled" : escapeHtml(formatDate(date))}</h4>`
           : "";
         const monthMeetings = meetingsThisMonthFor(client);
-        const next = nextMeetingFor(client);
+        const candidate = nextMeetingFor(client);
+        const next = candidate?.status === "Pending" ? candidate : null;
+        const when = m => {
+          const detail = m.status === "Missed" ? "Missed" : m.time ? m.time + " IST" : m.status === "Pending" ? "To book" : "";
+          return [formatDate(m.date),detail].filter(Boolean).join(" · ");
+        };
         const meetingText = monthMeetings.length
-          ? monthMeetings.map((meeting) => formatDate(meeting.date)).join(", ")
-          : next
-            ? `Next: ${formatDate(next.date)}`
-            : "No meeting scheduled";
+          ? monthMeetings.map(when).join(", ")
+          : next ? "Next " + when(next) : "";
         return `
           ${dateHeading}
           <article class="nutritionist-client-card">
             <div>
               <strong>${escapeHtml(client.name)}</strong>
               <p>${escapeHtml(client.phone || "No phone")} · ${escapeHtml(planLabel(client.planMonths))} · Pending ${formatCurrency(pendingFor(client))}</p>
-              <p>${getStatusBadge(client.status)} <span class="badge ${lifecycleFor(client) === "active" ? "success" : ""}">${lifecycleFor(client) === "active" ? "Active" : "Old"}</span> <span>${escapeHtml(meetingText)}</span></p>
+              <p class="overview-meeting-line">${inOldList(client) ? '<span class="badge">Archived</span>' : getStatusBadge(client.status)}
+                ${overviewMeetingProgress(client, next)} ${escapeHtml(meetingText)}</p>
             </div>
             <div class="row-actions">
               <button class="ghost-button small" type="button" data-action="profile" data-id="${client.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="history"></i>History</button>
-              <button class="primary-button small" type="button" data-action="nutritionist-whatsapp" data-id="${client.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="message-circle"></i>WhatsApp</button>
+              ${contactButton(client, "nutritionist-whatsapp", "message-circle", "WhatsApp", "primary-button small")}
             </div>
           </article>
         `;
@@ -631,7 +699,7 @@ function renderToday() {
 }
 
 function renderSyncStatus() {
-  const url = getSheetUrl();
+  const url = currentUser?.role === "admin" ? getSheetUrl() : "";
   elements.sheetWebAppUrl.value = url;
   elements.syncStatus.textContent = url ? "Connected" : "Not connected";
   elements.syncStatus.className = `badge ${url ? "success" : "warning"}`;
@@ -648,7 +716,7 @@ function setSaveProof(client, actionLabel) {
   elements.saveProof.hidden = false;
   elements.saveProof.innerHTML = `
     <strong>${escapeHtml(actionLabel)}</strong>
-    <span>${escapeHtml(client.name)} · ${escapeHtml(client.phone)} · Pending ${formatCurrency(pendingFor(client))}</span>
+    <span>${escapeHtml(client.name)} · ${escapeHtml(client.phone || "No phone")} · Pending ${formatCurrency(pendingFor(client))}</span>
   `;
 }
 
@@ -679,23 +747,7 @@ function filteredClients() {
 }
 
 function renderMetrics() {
-  const activeClients = clients.filter(
-    (client) => lifecycleFor(client) === "active",
-  );
-  const currentMonth = new Date().getMonth();
-  const currentYear = new Date().getFullYear();
-  const monthMeetings = activeClients.reduce((count, client) => {
-    return (
-      count +
-      client.meetings.filter((meeting) => {
-        const meetingDate = new Date(`${meeting.date}T00:00:00`);
-        return (
-          meetingDate.getMonth() === currentMonth &&
-          meetingDate.getFullYear() === currentYear
-        );
-      }).length
-    );
-  }, 0);
+  const activeClients = clients.filter(inActiveList);
   const pendingAmount = clients.reduce(
     (sum, client) => sum + pendingFor(client),
     0,
@@ -712,14 +764,15 @@ function renderMetrics() {
   }).length;
 
   elements.totalClients.textContent = activeClients.length;
-  elements.monthMeetings.textContent = monthMeetings;
+  overviewMeetingTotal(activeClients, elements.monthMeetings, "monthMeetingsSummary");
   elements.pendingAmount.textContent = formatCurrency(pendingAmount);
+  document.querySelector("#paymentPending").textContent = formatCurrency(pendingAmount);
   elements.dueSoonCount.textContent = dueSoon;
 }
 
 function renderClients() {
   const rows = filteredClients()
-    .map((client) => {
+    .map((client, index) => {
       const pending = pendingFor(client);
       const next = nextMeetingFor(client);
       const days = next ? dateDiffInDays(next.date) : 0;
@@ -731,31 +784,37 @@ function renderClients() {
         .toUpperCase();
       return `
         <tr class="${client.id === lastSavedClientId ? "row-highlight" : ""}">
-          <td>
+          <td data-field="Client">
             <div class="client-main">
               <div class="avatar">${escapeHtml(initials)}</div>
               <div>
                 <strong>${escapeHtml(client.name)}</strong>
                 <p>${escapeHtml(client.phone)}</p>
+                ${client.serviceName ? `<p>${escapeHtml(client.serviceName)}</p>` : ""}
               </div>
             </div>
           </td>
-          <td>${escapeHtml(client.nutritionist)}</td>
-          <td>${planLabel(client.planMonths)}<br><span class="muted">${formatDate(client.startDate)} - ${formatDate(client.endDate)}</span></td>
-          <td>${formatDate(next?.date)}<br>${getMeetingBadge(days)}</td>
-          <td>${client.followUpDate ? `${formatDate(client.followUpDate)}<br>${getMeetingBadge(dateDiffInDays(client.followUpDate))}` : `<span class="muted">-</span>`}</td>
-          <td>${formatCurrency(client.serviceAmount)}</td>
-          <td>${formatCurrency(receivedFor(client))}</td>
-          <td><strong>${formatCurrency(pending)}</strong></td>
-          <td>${escapeHtml(client.paymentMode)}</td>
-          <td>${getStatusBadge(client.status)}</td>
-          <td>
+          <td data-field="Nutritionist">${escapeHtml(client.nutritionist)}</td>
+          <td data-field="Plan">${planLabel(client.planMonths)}<br><span class="muted">${formatDate(client.startDate)} - ${formatDate(client.endDate)}</span></td>
+          <td data-field="Next meeting">${next ? `${formatDate(next.date)}${next.time ? " · " + escapeHtml(next.time) : ""}<br>${getMeetingBadge(days)}` : "—"}</td>
+          <td data-field="Follow-up">${!isServiceHeld(client.status) && client.followUpDate ? `${formatDate(client.followUpDate)}<br>${getMeetingBadge(dateDiffInDays(client.followUpDate))}` : `<span class="muted">-</span>`}</td>
+          <td data-field="Service">${formatCurrency(client.serviceAmount)}</td>
+          <td data-field="Received">${formatCurrency(receivedFor(client))}</td>
+          <td data-field="Pending"><strong>${formatCurrency(pending)}</strong></td>
+          <td data-field="Mode">${escapeHtml(client.paymentMode)}</td>
+          <td data-field="Status">${getStatusBadge(client.status)}</td>
+          <td data-field="Actions">
             <div class="row-actions">
-              <button class="action-button" type="button" data-action="profile" data-id="${client.id}" title="View history" aria-label="View history" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="history"></i></button>
-              <button class="action-button" type="button" data-action="remind" data-id="${client.id}" title="Reminder message" aria-label="Reminder message" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="message-circle"></i></button>
-              <button class="action-button" type="button" data-action="paid" data-id="${client.id}" title="Mark paid" aria-label="Mark paid" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="badge-indian-rupee"></i></button>
-              <button class="action-button" type="button" data-action="edit" data-id="${client.id}" title="Edit client" aria-label="Edit client" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="pencil"></i></button>
-              <button class="action-button" type="button" data-action="delete" data-id="${client.id}" title="Delete client" aria-label="Delete client" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="trash-2"></i></button>
+              <button class="action-button" type="button" data-action="profile" data-id="${escapeHtml(client.id)}" title="View history" aria-label="View history"><i data-lucide="history"></i></button>
+              ${currentUser?.role === "admin" ? `
+              <button class="action-button" type="button" data-action="edit" data-id="${escapeHtml(client.id)}" title="Edit client" aria-label="Edit client"><i data-lucide="pencil"></i></button>
+              <button class="action-button" type="button" popovertarget="clientMenu${index}" title="More actions" aria-label="More actions"><i data-lucide="ellipsis"></i></button>
+              <div class="dashboard-menu client-menu" id="clientMenu${index}" popover="auto" role="group" aria-label="Client actions">
+                <strong>${escapeHtml(client.name)}</strong>
+                ${contactButton(client, "remind", "message-circle", "Reminder message", "")}
+                ${pending > 0 ? `<button type="button" data-action="paid" data-id="${escapeHtml(client.id)}"><i data-lucide="badge-indian-rupee"></i>Mark paid</button>` : ""}
+                <button type="button" data-action="delete" data-id="${escapeHtml(client.id)}"><i data-lucide="trash-2"></i>Delete client</button>
+              </div>` : ""}
             </div>
           </td>
         </tr>
@@ -765,7 +824,7 @@ function renderClients() {
 
   elements.clientTable.innerHTML =
     rows ||
-    `<tr><td colspan="11"><div class="empty-state">No clients found. Add your first PDC client from the entry form.</div></td></tr>`;
+    `<tr><td colspan="11"><div class="empty-state">${clients.length ? "No clients match your search or filters." : currentUser?.role === "admin" ? "Select New Client to add your first client." : "No clients assigned yet."}</div></td></tr>`;
 }
 
 function renderReminders() {
@@ -811,10 +870,7 @@ function renderReminders() {
                 <strong>${escapeHtml(item.client.name)} <span class="badge warning">Renewal ${item.days} days</span></strong>
                 <p>Plan end: ${formatDate(item.client.endDate)} · Pending: ${formatCurrency(pendingFor(item.client))}</p>
               </div>
-              <button class="ghost-button small" type="button" data-action="renewal" data-id="${item.client.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;">
-                <i data-lucide="repeat"></i>
-                Renewal
-              </button>
+              ${contactButton(item.client, "renewal", "repeat", "Renewal")}
             </article>
           `;
         }
@@ -823,12 +879,9 @@ function renderReminders() {
             <article class="reminder-item">
               <div>
                 <strong>${escapeHtml(item.client.name)} <span class="badge warning">Follow-up ${item.days < 0 ? "Overdue" : `${item.days} days`}</span></strong>
-                <p>Interested client · Follow-up: ${formatDate(item.client.followUpDate)} · Phone: ${escapeHtml(item.client.phone)}</p>
+                <p>Interested client · Follow-up: ${formatDate(item.client.followUpDate)} · ${escapeHtml(item.client.phone || "No phone")}</p>
               </div>
-              <button class="ghost-button small" type="button" data-action="followup" data-id="${item.client.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;">
-                <i data-lucide="phone-forwarded"></i>
-                Follow Up
-              </button>
+              ${contactButton(item.client, "followup", "phone-forwarded", "Follow up")}
             </article>
           `;
         }
@@ -838,10 +891,7 @@ function renderReminders() {
               <strong>${escapeHtml(item.client.name)} ${getMeetingBadge(item.days)}</strong>
               <p>PDC meeting: ${formatDate(item.meeting.date)} · Pending: ${formatCurrency(pendingFor(item.client))}</p>
             </div>
-            <button class="ghost-button small" type="button" data-action="remind" data-id="${item.client.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;">
-              <i data-lucide="send"></i>
-              Message
-            </button>
+            ${contactButton(item.client, "remind", "send", "Message")}
           </article>
         `;
       })
@@ -857,12 +907,8 @@ function renderClientBuckets() {
         new Date(`${a.endDate || a.startDate}T00:00:00`) -
         new Date(`${b.endDate || b.startDate}T00:00:00`),
     );
-  const activeClients = sortedClients.filter(
-    (client) => lifecycleFor(client) === "active",
-  );
-  const oldClients = sortedClients.filter(
-    (client) => lifecycleFor(client) === "old",
-  );
+  const activeClients = sortedClients.filter(inActiveList);
+  const oldClients = sortedClients.filter(inOldList);
 
   const renderBucketItem = (client, targetLifecycle) => {
     const days = renewalDaysFor(client);
@@ -925,7 +971,11 @@ function renderClientBuckets() {
 function renderDetails() {
   renderClientSelect();
   const client = clients.find((item) => item.id === selectedClientId);
+  elements.paymentForm.hidden = !client || !canView("installments");
+  elements.detailClientSelect.disabled = !client;
   if (!client) {
+    elements.installmentTotal.textContent = formatCurrency(0);
+    elements.meetingProgress.textContent = "0/0 done";
     elements.detailSummary.innerHTML = `<div class="empty-state">Add a client to see meeting and payment history.</div>`;
     elements.meetingHistory.innerHTML = "";
     elements.paymentHistory.innerHTML = "";
@@ -935,18 +985,19 @@ function renderDetails() {
   const doneMeetings = client.meetings.filter(
     (meeting) => meeting.status === "Done",
   ).length;
+  const held = isServiceHeld(client.status);
   const next = nextMeetingFor(client);
   elements.meetingProgress.textContent = `${doneMeetings}/${client.meetings.length} done`;
   elements.installmentTotal.textContent = formatCurrency(receivedFor(client));
   elements.detailSummary.innerHTML = `
-    <div class="summary-tile"><p>Selected Client</p><strong>${escapeHtml(client.name)}</strong></div>
-    <div class="summary-tile"><p>Nutritionist</p><strong>${escapeHtml(client.nutritionist)}</strong></div>
-    <div class="summary-tile"><p>Next Meeting</p><strong>${formatDate(next?.date)}</strong></div>
-    <div class="summary-tile"><p>Plan Renewal</p><strong>${formatDate(client.endDate)}</strong></div>
+    ${currentUser?.role === "finance" ? "" : `
+      <div class="summary-tile"><p>Nutritionist</p><strong>${escapeHtml(client.nutritionist)}</strong></div>
+      <div class="summary-tile meeting-summary">${held ? `<p>PDC status</p>${getStatusBadge(client.status)}` : `<p>Next Meeting</p><strong>${formatDate(next?.date)}</strong>`}</div>`}
+    <div class="summary-tile"><p>${held ? "Plan end" : "Plan Renewal"}</p><strong>${formatDate(client.endDate)}</strong></div>
     <div class="summary-tile"><p>Pending</p><strong>${formatCurrency(pendingFor(client))}</strong></div>
   `;
 
-  elements.meetingHistory.innerHTML = client.meetings
+  elements.meetingHistory.innerHTML = currentUser?.role === "finance" ? "" : client.meetings
     .map((meeting, index) => {
       const days = dateDiffInDays(meeting.date);
       const detail = [
@@ -960,17 +1011,19 @@ function renderDetails() {
         <article class="timeline-item">
           <div class="timeline-top">
             <div>
-              <strong>Meeting ${index + 1} · ${formatDate(meeting.date)}</strong>
-              <div class="timeline-meta">${getMeetingStatusBadge(meeting.status)} ${meeting.status === "Pending" ? getMeetingBadge(days) : ""}</div>
+              <strong>Meeting ${index + 1} · ${formatDate(meeting.date)}${meeting.time ? " · " + escapeHtml(meeting.time) + " IST" : ""}</strong>
+              <div class="timeline-meta">${held && meeting.status === "Pending"
+                ? getStatusBadge(client.status)
+                : getMeetingStatusBadge(meeting.status) + (meeting.status === "Pending" ? " " + getMeetingBadge(days) : "")}</div>
             </div>
-            <div class="timeline-actions">
-              <button class="ghost-button small" type="button" data-action="meeting-done" data-id="${client.id}" data-meeting-id="${meeting.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="check"></i>Done</button>
-              <button class="ghost-button small" type="button" data-action="meeting-missed" data-id="${client.id}" data-meeting-id="${meeting.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="x"></i>Missed</button>
-              <button class="ghost-button small" type="button" data-action="meeting-pending" data-id="${client.id}" data-meeting-id="${meeting.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="clock"></i>Pending</button>
+            ${held ? "" : `<div class="timeline-actions">
+              <button class="ghost-button small" type="button" data-action="meeting-done" ${meeting.status === "Done" ? "disabled" : ""} data-id="${client.id}" data-meeting-id="${meeting.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="check"></i>Done</button>
+              <button class="ghost-button small" type="button" data-action="meeting-missed" ${meeting.status === "Missed" ? "disabled" : ""} data-id="${client.id}" data-meeting-id="${meeting.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="x"></i>Missed</button>
+              <button class="ghost-button small" type="button" data-action="meeting-pending" ${meeting.status === "Pending" ? "disabled" : ""} data-id="${client.id}" data-meeting-id="${meeting.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="clock"></i>Pending</button>
               <button class="ghost-button small" type="button" data-action="meeting-note" data-id="${client.id}" data-meeting-id="${meeting.id}" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="notebook-pen"></i>Note</button>
-            </div>
+            </div>`}
           </div>
-          <p>${detail || "No meeting notes yet."}</p>
+          ${detail ? `<p>${detail}</p>` : ""}
         </article>
       `;
     })
@@ -1030,22 +1083,83 @@ function renderPayments() {
     .filter((client) => pendingFor(client) > 0)
     .sort((a, b) => pendingFor(b) - pendingFor(a));
 
+  document.querySelector("#planValue").textContent = formatCurrency(totalService);
+  document.querySelector("#receivedTotal").textContent = formatCurrency(totalReceived);
+  document.querySelector("#pendingClients").textContent = pendingClients.length;
   elements.ledgerList.innerHTML =
     pendingClients
-      .slice(0, 6)
       .map(
         (client) => `
         <div class="ledger-item">
           <div>
             <strong>${escapeHtml(client.name)}</strong>
-            <p>${escapeHtml(client.paymentMode)} · ${client.payments.length} installments</p>
+            <p>${escapeHtml(client.paymentMode)} · ${client.paymentCount ?? client.payments.length} installments</p>
           </div>
           <strong>${formatCurrency(pendingFor(client))}</strong>
+          <button type="button" class="ghost-button small" data-action="installments" data-id="${escapeHtml(client.id)}">Installments</button>
         </div>
       `,
       )
       .join("") ||
-    `<div class="empty-state">All visible payments are fully received.</div>`;
+    `<div class="empty-state">${clients.length ? "All PDC payments have been received." : "No PDC client payments yet."}</div>`;
+}
+
+function closeDashboardMenus() {
+  document.querySelectorAll(".dashboard-menu:popover-open").forEach(menu => menu.hidePopover());
+}
+
+const clientEditor = document.querySelector("#clientEditor");
+let editorDirty = false;
+let editorRevision = 0;
+function canLeaveEditor() {
+  return !handleSubmit.saving && (!editorDirty || confirm("Discard unsaved changes to this client?"));
+}
+
+function closeClientEditor() {
+  clientEditor.hidden = true;
+  resetForm();
+}
+
+function showClientEditor(title) {
+  switchView("view-clients");
+  document.querySelector("#clientFormTitle").textContent = title;
+  clientEditor.hidden = false;
+  editorDirty = false;
+  elements.clientName.focus({ preventScroll: true });
+  clientEditor.scrollIntoView({ block: "nearest", behavior: "instant" });
+}
+
+function openNewClient() {
+  if (currentUser?.role !== "admin" || !canLeaveEditor()) return;
+  resetForm();
+  showClientEditor("New client");
+}
+
+function updateServiceEditor() {
+  const previous = clients.find(c => c.id === elements.clientId.value)?.status;
+  const frozen = isServiceHeld(previous);
+  const status = elements.status.value;
+  const hint = document.querySelector("#serviceStatusHint");
+  for (const option of elements.status.options) {
+    option.disabled = (previous === "Stopped" && option.value === "Paused") ||
+      (frozen && ["Interested", "Completed"].includes(option.value));
+  }
+  // The server extends the saved end date on resume. Edit the schedule after resuming.
+  for (const field of [elements.planMonths, elements.startDate, elements.endDate])
+    field.disabled = frozen;
+  for (const field of [elements.meetingDate, elements.followUpDate])
+    field.disabled = frozen || isServiceHeld(status);
+  hint.hidden = !frozen && !isServiceHeld(status);
+  if (hint.hidden) {
+    hint.textContent = "";
+  } else if (status === "Active") {
+    hint.textContent = "Save to resume service and extend the end date by the days on hold.";
+  } else if (status === previous) {
+    hint.textContent = "Service " + status.toLowerCase() + ". Select Active and save to resume.";
+  } else {
+    hint.textContent = "Saving will " + (status === "Paused" ? "pause" : "stop") +
+      " tracking and reminders and revoke private links.";
+  }
 }
 
 function resetForm({ clearProof = true } = {}) {
@@ -1062,8 +1176,9 @@ function resetForm({ clearProof = true } = {}) {
   elements.followUpDate.value = "";
   elements.endDate.value = planEndDate(today, 3);
   elements.paymentDate.value = today;
-  elements.clientName.focus();
-  setFormStatus("Ready to save client details.");
+  updateServiceEditor();
+  editorDirty = false;
+  setFormStatus("");
   if (clearProof) clearSaveProof();
 }
 
@@ -1087,6 +1202,7 @@ async function saveClientForm(event) {
   const baseClient = {
     id: elements.clientId.value || createId(),
     name: elements.clientName.value.trim(),
+    serviceName: elements.clientServiceName.value.trim(),
     phone: elements.phone.value.trim(),
     planMonths: Number(elements.planMonths.value || 1),
     serviceAmount: Number(elements.serviceAmount.value || 0),
@@ -1103,6 +1219,10 @@ async function saveClientForm(event) {
   };
 
   const existingClient = clients.find(item => item.id === baseClient.id);
+  if (elements.clientId.value && (!existingClient || (existingClient.revision || 0) !== editorRevision)) {
+    setFormStatus("This client changed. Reopen the record to check the latest service status.");
+    return;
+  }
   if (!baseClient.name || (!baseClient.phone && !existingClient)) {
     showToast("Client name and mobile number are required.");
     setFormStatus("Save blocked: client name and mobile number are required.");
@@ -1148,7 +1268,7 @@ async function saveClientForm(event) {
     ) {
       let pendingIndex = 0;
       meetings = existing.meetings.map((m) =>
-        m.status === "Pending"
+        m.status === "Pending" && !m.time
           ? {
               ...m,
               date: addCalendarMonths(baseClient.meetingDate, pendingIndex++),
@@ -1159,6 +1279,7 @@ async function saveClientForm(event) {
     const client = normalizeClient({
       ...existing,
       ...baseClient,
+      lifecycle: isServiceHeld(existing.status) && baseClient.status === "Active" ? "active" : existing.lifecycle,
       createdAt: existing.createdAt,
       payments: updatedPayments,
       meetings,
@@ -1180,11 +1301,13 @@ async function saveClientForm(event) {
   }
 
   if (!(await saveClients())) return;
+  savedClient = clients.find(c => c.id === savedClient.id) || savedClient;
   const syncOk = await syncClientToSheet(
     savedClient,
     existingIndex >= 0 ? "client_updated" : "client_created",
   );
   render();
+  clientEditor.hidden = true;
   resetForm({ clearProof: false });
   setFormStatus(
     syncOk ? `${successMessage} Google Sheet synced.` : successMessage,
@@ -1201,12 +1324,18 @@ async function saveClientForm(event) {
 }
 
 function editClient(id) {
+  if (currentUser?.role !== "admin" || !canLeaveEditor()) return;
+  clearSaveProof();
   const client = clients.find((item) => item.id === id);
   if (!client) return;
+  editorRevision = client.revision || 0;
   elements.clientId.value = client.id;
   elements.clientName.value = client.name;
+  elements.clientServiceName.value = client.serviceName || "";
   elements.phone.value = client.phone;
   elements.phone.required = false;
+  if (![...elements.planMonths.options].some(option => option.value === String(client.planMonths)))
+    elements.planMonths.add(new Option(planLabel(client.planMonths), String(client.planMonths)));
   elements.planMonths.value = client.planMonths;
   elements.serviceAmount.value = client.serviceAmount;
   elements.receivedAmount.value = receivedFor(client);
@@ -1219,23 +1348,21 @@ function editClient(id) {
   elements.meetingDate.value = client.meetingDate;
   elements.followUpDate.value = client.followUpDate || "";
   elements.status.value = client.status;
+  updateServiceEditor();
   elements.notes.value = client.notes || "";
-  switchView("view-clients");
-  document
-    .querySelector(".form-panel")
-    .scrollIntoView({ behavior: "smooth", block: "start" });
-  setFormStatus(`Editing ${client.name}. Press Save Client to apply changes.`);
+  setFormStatus("");
+  showClientEditor("Edit client");
 }
 
 async function deleteClient(id) {
   const client = clients.find((item) => item.id === id);
   if (!client) return;
-  const confirmed = confirm(`Delete ${client.name}'s record?`);
+  const confirmed = confirm(`Delete ${client.name} and all monitoring history, including photos, feedback and private links? This cannot be undone.`);
   if (!confirmed) return;
   clients = clients.filter((item) => item.id !== id);
   if (!(await saveClients())) return;
   syncClientToSheet(client, "client_deleted");
-  if (elements.clientId.value === id) resetForm();
+  if (elements.clientId.value === id) closeClientEditor();
   render();
   showToast("Client deleted.");
 }
@@ -1282,6 +1409,27 @@ async function addPayment(event) {
     setFormStatus("Installment cannot exceed the pending amount.");
     return;
   }
+  if (currentUser?.role === "finance") {
+    const button = document.getElementById("addPaymentButton");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      await api("/api/finance/installment", { method: "POST", body: JSON.stringify({
+        clientId: client.id, revision: client.revision || 0,
+        date: elements.paymentDate.value, mode: elements.paymentEntryMode.value,
+        amount, note: elements.paymentNote.value.trim(),
+      }) });
+      elements.paymentForm.reset();
+      elements.paymentDate.value = toDateValue(new Date());
+      await window.crmRefresh();
+      showToast("Installment recorded.");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
   client.payments.push({
     id: createId(),
     date: elements.paymentDate.value,
@@ -1320,7 +1468,7 @@ async function deletePayment(clientId, paymentId) {
 async function updateMeeting(clientId, meetingId, status) {
   const client = clients.find((item) => item.id === clientId);
   const meeting = client?.meetings.find((item) => item.id === meetingId);
-  if (!client || !meeting) return;
+  if (!client || !meeting || isServiceHeld(client.status)) return;
   meeting.status = status;
   if (!(await saveClients())) return;
   syncClientToSheet(client, "meeting_updated", { meetingId, status });
@@ -1332,7 +1480,7 @@ async function updateMeeting(clientId, meetingId, status) {
 async function editMeetingNote(clientId, meetingId) {
   const client = clients.find((item) => item.id === clientId);
   const meeting = client?.meetings.find((item) => item.id === meetingId);
-  if (!client || !meeting) return;
+  if (!client || !meeting || isServiceHeld(client.status)) return;
   const notes = prompt("Meeting notes:", meeting.notes || "");
   if (notes === null) return;
   meeting.notes = notes;
@@ -1411,6 +1559,7 @@ function followUpMessage(client) {
 }
 
 async function sendWhatsApp(client, message) {
+  if (isServiceHeld(client.status)) return;
   const digits = String(client.phone || "").replace(/\D/g, "");
   if (!digits) {
     showToast("Add a mobile number to this client before opening WhatsApp.");
@@ -1474,7 +1623,7 @@ function sendFollowUp(id) {
 
 async function setClientLifecycle(id, lifecycle) {
   const client = clients.find((item) => item.id === id);
-  if (!client) return;
+  if (!client || isServiceHeld(client.status)) return;
   client.lifecycle = lifecycle;
   client.status = lifecycle === "active" ? "Active" : "Completed";
   if (!(await saveClients())) return;
@@ -1489,10 +1638,14 @@ async function setClientLifecycle(id, lifecycle) {
   );
 }
 
-function selectProfile(id) {
+function selectProfile(id, view = "view-history") {
+  if (selectedClientId !== id) {
+    elements.paymentForm.reset();
+    elements.paymentDate.value = toDateValue(new Date());
+  }
   selectedClientId = id;
   renderDetails();
-  switchView("view-history");
+  switchView(view);
   document
     .querySelector("#history")
     .scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1503,7 +1656,9 @@ function handleAction(event) {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const { action, id, meetingId, paymentId } = button.dataset;
+  button.closest(".client-menu")?.hidePopover();
   if (action === "profile") selectProfile(id);
+  if (action === "installments") selectProfile(id, "view-installments");
   if (action === "edit") editClient(id);
   if (action === "delete") deleteClient(id);
   if (action === "paid") markPaid(id);
@@ -1779,87 +1934,116 @@ function showToast(message) {
   );
 }
 
-function switchView(viewId) {
-  const viewAliases = {
-    overview: "view-overview",
-    clients: "view-clients",
-    history: "view-history",
-    payments: "view-payments",
-    reminders: "view-reminders",
-  };
-  const previousView = document.querySelector(".page-section.active")?.id;
-  let resolvedViewId = viewAliases[viewId] || viewId;
-  if (
-    ["salesperson", "teamleader"].includes(currentUser?.role) &&
-    !["view-crm", "view-sales-reports", "view-operations"].includes(
-      resolvedViewId,
-    )
-  )
-    resolvedViewId = "view-crm";
-  if (
-    currentUser?.role === "nutritionist" &&
-    ![
-      "view-overview",
-      "view-clients",
-      "view-history",
-      "view-reminders",
-    ].includes(resolvedViewId)
-  )
-    resolvedViewId = "view-clients";
+const workspaceCards = [...document.querySelectorAll("#dashboardHome [data-workspace]")];
+const sectionLinks = [...document.querySelectorAll(".nav-links [data-view]")];
+const viewAliases = {
+  overview: "view-overview",
+  clients: "view-clients",
+  history: "view-history",
+  payments: "view-payments",
+  reminders: "view-reminders",
+};
 
-  document
-    .querySelectorAll(".page-section")
-    .forEach((sec) => sec.classList.remove("active"));
-  document
-    .querySelectorAll(".nav-links a")
-    .forEach((link) => link.classList.remove("active"));
+function switchView(viewId, { replace = false } = {}) {
+  if (!currentUser) return;
+  // The same list governs the chooser, sidebar, direct URLs and in-app shortcuts.
+  const allowed = sectionLinks.filter(({ dataset }) => canView(dataset.view.slice(5)));
+  const requested = viewAliases[viewId] || viewId;
+  const activeLink = allowed.find((link) => link.dataset.view === requested);
+  const view = activeLink?.dataset.view || "home";
+  const group = activeLink?.dataset.group;
+  closeDashboardMenus();
+  const home = document.querySelector("#dashboardHome");
+  const previous = document.querySelector(".page-section.active")?.id || "home";
+  const title = document.querySelector("#dashboardTitle");
 
-  if (
-    !document.getElementById(resolvedViewId)?.classList.contains("page-section")
-  )
-    resolvedViewId =
-      currentUser?.role === "salesperson" ? "view-crm" : "view-overview";
-  const section = document.getElementById(resolvedViewId);
-  if (section) section.classList.add("active");
-
-  const navLink = document.querySelector(
-    `.nav-links a[data-view="${resolvedViewId}"]`,
-  );
-  if (navLink) navLink.classList.add("active");
-  if (window.location.hash !== `#${resolvedViewId}`) {
-    history.pushState(null, "", `#${resolvedViewId}`);
+  for (const card of workspaceCards) {
+    const first = allowed.find((link) => link.dataset.group === card.dataset.workspace);
+    card.hidden = !first;
+    if (first) card.hash = first.hash;
+    if (card.dataset.workspace === group) {
+      title.textContent = card.textContent.trim();
+    }
   }
-  if (previousView !== resolvedViewId)
-    window.dispatchEvent(
-      new CustomEvent("pdc:view", { detail: resolvedViewId }),
-    );
+  for (const link of sectionLinks) {
+    link.hidden = link.dataset.group !== group || !allowed.includes(link);
+    link.classList.toggle("active", link === activeLink);
+    if (link === activeLink) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const identity = currentUser.name + " · " + roleNames[currentUser.role];
+  document.querySelector("#accountName").textContent = identity;
+  document.querySelector("#homeAccount").textContent = identity;
+  home.hidden = !!group;
+  document.querySelector(".sidebar").hidden = !group;
+  document.querySelector(".app-shell").hidden = !group;
+  document.querySelector("#crmStatus").hidden = !group || group !== "operations" || ["view-monitor","view-meetings"].includes(view);
+  for (const control of document.querySelectorAll("#newClientButton, #exportButton, #notifyButton, .file-button"))
+    control.hidden = group !== "operations" || currentUser.role !== "admin" ||
+      (view === "view-monitor" && control.id === "notifyButton");
+
+  // Share the existing client selection and payment form between both routes.
+  if (view === "view-installments" || view === "view-history") {
+    const panel = document.querySelector("#history");
+    const destination = document.getElementById(view);
+    if (panel.parentElement !== destination) destination.append(panel);
+    document.querySelector("#historyTitle").textContent = view === "view-installments"
+      ? "Client installments" : "Meetings, Installments & Renewal";
+  }
+  document.querySelectorAll(".page-section").forEach((section) =>
+    section.classList.toggle("active", section.id === view),
+  );
+  if (location.hash !== "#" + view) {
+    if (replace || (!activeLink && requested !== "home")) history.replaceState(null, "", "#" + view);
+    else history.pushState(null, "", "#" + view);
+  }
+  if (previous !== view) {
+    if (previous === "view-monitor") {
+      window.closeCheckin?.();
+      window.closePdcTools?.();
+    }
+    window.scrollTo({ top: 0, behavior: "instant" });
+    (group ? title : document.querySelector("#homeTitle")).focus({ preventScroll: true });
+    window.dispatchEvent(new CustomEvent("pdc:view", { detail: view }));
+
+  }
 }
 
 function bindEvents() {
   document.addEventListener("click", handleGlobalButtonClick, true);
   elements.loginForm.addEventListener("submit", handleLogin);
+  document.querySelector("#loginRole").addEventListener("change", event => {
+    const role = event.target.value;
+    history.replaceState(null, "", role ? "#login-" + role : "#home");
+    showLoginRole();
+  });
   elements.passwordToggle.addEventListener("click", togglePasswordVisibility);
   elements.forgotPasswordButton.addEventListener("click", handleForgotPassword);
-  const navLinks = document.querySelectorAll(".nav-links a");
-  navLinks.forEach((link) => {
+  document.querySelector("#homeLogout").addEventListener("click", logoutDashboard);
+  document.querySelector("#logoutButton").addEventListener("click", logoutDashboard);
+  document.querySelector("#importButton").addEventListener("click", () => document.querySelector("#importFile").click());
+  document.querySelector("#accountMenu").addEventListener("click", event => {
+    if (event.target.closest("button")) closeDashboardMenus();
+  });
+  [...sectionLinks, ...workspaceCards, document.querySelector(".home-link")].forEach((link) => {
     link.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      switchView(e.currentTarget.dataset.view);
+      switchView(link.hash.slice(1));
     });
   });
 
   elements.clientForm.addEventListener("submit", handleSubmit);
+  elements.status.addEventListener("change", updateServiceEditor);
   elements.paymentForm.addEventListener("submit", addPayment);
-  document.querySelector("#newClientButton").addEventListener("click", () => {
-    switchView("view-clients");
-    resetForm();
-    document
-      .querySelector(".form-panel")
-      .scrollIntoView({ behavior: "smooth", block: "start" });
+  document.querySelector("#newClientButton").addEventListener("click", openNewClient);
+  document.querySelector("#resetFormButton").addEventListener("click", () => {
+    if (canLeaveEditor()) {
+      closeClientEditor();
+      document.querySelector("#newClientButton").focus({ preventScroll: true });
+    }
   });
-  document
-    .querySelector("#resetFormButton")
-    .addEventListener("click", resetForm);
+  elements.clientForm.addEventListener("input", () => { editorDirty = true; });
   document.querySelector("#exportButton").addEventListener("click", exportData);
   document.querySelector("#importFile").addEventListener("change", importData);
   document
@@ -1885,16 +2069,20 @@ function bindEvents() {
   elements.statusFilter.addEventListener("change", renderClients);
   elements.detailClientSelect.addEventListener("change", (event) => {
     selectedClientId = event.target.value;
+    elements.paymentForm.reset();
+    elements.paymentDate.value = toDateValue(new Date());
     renderDetails();
     if (window.lucide) lucide.createIcons();
   });
   document.body.addEventListener("click", handleAction);
   elements.startDate.addEventListener("change", () => {
+    if (!elements.startDate.value) return;
     elements.endDate.value = planEndDate(
       elements.startDate.value,
       elements.planMonths.value,
     );
-    if (!elements.meetingDate.value)
+    if (!elements.meetingDate.value || (!elements.clientId.value &&
+        (elements.meetingDate.value < elements.startDate.value || elements.meetingDate.value > elements.endDate.value)))
       elements.meetingDate.value = elements.startDate.value;
   });
   elements.planMonths.addEventListener("change", () => {
@@ -1906,7 +2094,8 @@ function bindEvents() {
   });
 
   window.addEventListener("hashchange", () => {
-    switchView(window.location.hash.replace("#", "") || "view-overview");
+    if (!currentUser) return showLoginRole();
+    switchView(location.hash.slice(1), { replace: true });
   });
 }
 
@@ -1929,5 +2118,4 @@ Object.assign(window, {
 bindEvents();
 applyAuthState();
 resetForm();
-switchView(window.location.hash.replace("#", "") || "view-overview");
 render();

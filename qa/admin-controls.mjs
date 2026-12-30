@@ -2,6 +2,7 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
+import { expectHome, openWorkspace } from "./workspaces.mjs";
 const base = process.env.QA_BASE_URL;
 if (!base)
   throw new Error(
@@ -23,14 +24,27 @@ try {
   await page.locator("#loginPassword").fill("QaTest12345");
   await page.locator("#loginForm button[type=submit]").click();
   await page.locator("body.is-authenticated").waitFor();
+  await expectHome(page);
+  await openWorkspace(page, "operations");
+  const accountToggle = page.locator("#accountToggle");
+  const accountMenu = page.locator("#accountMenu");
+  await accountToggle.click();
+  await accountMenu.getByRole("button", { name: "Change password", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await accountMenu.waitFor({ state: "hidden" });
+  await accountToggle.click();
   let event = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await accountMenu.getByRole("button", { name: "Export clients", exact: true }).click();
   let download = await event;
+  await accountMenu.waitFor({ state: "hidden" });
   const clientBackup = path.join(process.env.QA_OUTPUT_DIR, "clients.json");
   await download.saveAs(clientBackup);
   const backup = JSON.parse(await readFile(clientBackup, "utf8"));
   assert.ok(backup.some((c) => c.name === "QA PDC Client"));
-  await page.locator("#importFile").setInputFiles(clientBackup);
+  await accountToggle.click();
+  const fileChooser = page.waitForEvent("filechooser");
+  await accountMenu.getByRole("button", { name: "Import clients", exact: true }).click();
+  await (await fileChooser).setFiles(clientBackup);
   await page
     .getByText("Data imported successfully.", { exact: true })
     .waitFor();
@@ -38,28 +52,23 @@ try {
   await page
     .locator("#detailClientSelect")
     .selectOption({ label: "QA PDC Client" });
-  await page
-    .locator("#meetingHistory")
-    .getByRole("button", { name: "Missed", exact: true })
-    .nth(1)
-    .click();
+  const secondMeeting = page.locator("#meetingHistory .timeline-item").nth(1);
+  await secondMeeting.getByRole("button", { name: "Missed", exact: true }).click();
   await page.waitForFunction(() =>
     document
       .querySelectorAll("#meetingHistory .timeline-item")[1]
       .querySelector(".timeline-meta")
       .textContent.includes("Missed"),
   );
-  await page
-    .locator("#meetingHistory")
-    .getByRole("button", { name: "Pending", exact: true })
-    .nth(1)
-    .click();
+  await secondMeeting.getByRole("button", { name: "Pending", exact: true }).click();
   await page.waitForFunction(() =>
     document
       .querySelectorAll("#meetingHistory .timeline-item")[1]
       .querySelector(".timeline-meta")
       .textContent.includes("Pending"),
   );
+  await openWorkspace(page, "finance");
+  await page.getByRole("link", { name: "Installments", exact: true }).click();
   const entry = page
     .locator("#paymentHistory .timeline-item")
     .filter({ hasText: "QA second installment" });
@@ -71,15 +80,16 @@ try {
         .querySelector("#installmentTotal")
         .textContent.includes("1,500"),
   );
+  await openWorkspace(page, "operations");
   await page.getByRole("link", { name: "Clients", exact: true }).click();
-  await page
-    .locator("#clientTable")
-    .getByRole("button", { name: "Mark paid", exact: true })
-    .click();
-  await page.getByRole("link", { name: "Payments", exact: true }).click();
+  const clientActions = page.locator("#clientTable tr").filter({ hasText: "QA PDC Client" }).locator(".row-actions");
+  await clientActions.getByRole("button", { name: "More actions", exact: true }).click();
+  await clientActions.getByRole("button", { name: "Mark paid", exact: true }).click();
+  await openWorkspace(page, "finance");
   await page.waitForFunction(
     () => document.querySelector("#collectionPercent").textContent === "100%",
   );
+  await openWorkspace(page, "operations");
   await page.getByRole("link", { name: "Team", exact: true }).click();
   event = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export CRM & clients" }).click();
@@ -106,6 +116,7 @@ try {
   await row.getByRole("button", { name: "Enable", exact: true }).waitFor();
   await row.getByRole("button", { name: "Enable", exact: true }).click();
   await row.getByRole("button", { name: "Disable", exact: true }).waitFor();
+  await openWorkspace(page, "sales");
   await page.getByRole("link", { name: "Services", exact: true }).click();
   row = page.locator("#view-services tr").filter({ hasText: "Workshop QA" });
   await row.getByRole("button", { name: "Edit", exact: true }).click();

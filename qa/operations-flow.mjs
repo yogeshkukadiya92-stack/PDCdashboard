@@ -2,6 +2,7 @@ import { chromium } from "playwright";
 import ExcelJS from "exceljs";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { expectHome, openWorkspace } from "./workspaces.mjs";
 const base = process.env.QA_BASE_URL;
 if (!base) throw new Error("Run via isolated browser runner.");
 const browser = await chromium.launch({
@@ -28,7 +29,9 @@ try {
       .locator("#view-operations")
       .getByRole("button", { name, exact: true })
       .click();
-  await page.getByRole("link", { name: "Operations", exact: true }).click();
+  await expectHome(page);
+  await openWorkspace(page, "operations");
+  await page.locator('.nav-links a[data-view="view-operations"]').click();
   await op("Meetings & Calendar");
   await page
     .getByText("Google Calendar setup required.", { exact: true })
@@ -67,7 +70,7 @@ try {
     .fill("Hello {{name}}, here is information about {{service}}.");
   await submit();
   await page.getByText("Welcome QA", { exact: true }).waitFor();
-  await page.getByRole("link", { name: "CRM", exact: true }).click();
+  await openWorkspace(page, "sales");
   await page.getByRole("button", { name: "Import leads", exact: true }).click();
   const wb = new ExcelJS.Workbook();
   wb.addWorksheet("Leads").addRows([
@@ -102,7 +105,8 @@ try {
   );
   await page.locator("#opsForm button[type=submit]").click();
   await page.locator("#crmDialog").waitFor({ state: "hidden" });
-  await page.getByRole("link", { name: "Operations", exact: true }).click();
+  await openWorkspace(page, "operations");
+  await page.locator('.nav-links a[data-view="view-operations"]').click();
   await op("Delivery");
   await page.locator("#view-operations [data-ops=delivery]").first().click();
   await page.locator("[name=status]").selectOption("In progress");

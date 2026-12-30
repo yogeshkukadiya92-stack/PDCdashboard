@@ -78,7 +78,7 @@ test("directory accepts only the server token and tracks actual PDC app use", as
   const db = new DatabaseSync(database);
   try {
     db.exec(`
-      INSERT INTO users VALUES
+      INSERT INTO users (id,name,email,role,password,active) VALUES
         ('a','Offline','a@example.com','salesperson','secret',0),
         ('b','Web only','b@example.com','salesperson','secret',1),
         ('c','Receipt only','c@example.com','salesperson','secret',1);

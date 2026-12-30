@@ -15,7 +15,12 @@
     "playwright": "1.64.1"
   },
   "dependencies": {
-    "exceljs": "^4.4.0"
+    "@fontsource/noto-sans-devanagari": "^5.3.2",
+    "@fontsource/noto-sans-gujarati": "^5.3.1",
+    "exceljs": "^4.4.0",
+    "lucide": "^0.545.0",
+    "pdfkit": "^0.17.2",
+    "web-push": "^3.6.7"
   },
   "overrides": {
     "exceljs": {

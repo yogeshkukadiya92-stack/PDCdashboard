@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 const root = path.resolve(import.meta.dirname, "..");
 const data = mkdtempSync(path.join(tmpdir(), "pdc-browser-"));
-const output = path.join(root, "qa", "artifacts");
+const output = process.env.QA_OUTPUT_DIR || path.join(root, "qa", "artifacts");
 const browserChannel = process.env.PDC_BROWSER_CHANNEL ||
   (!existsSync(chromium.executablePath()) && existsSync("/Applications/Google Chrome.app") ? "chrome" : "");
 mkdirSync(output, { recursive: true });
@@ -35,6 +35,10 @@ try {
     "operations-flow.mjs",
     "dashboard-edge-cases.mjs",
     "dashboard-audit.mjs",
+    "monitor-flow.mjs",
+    "monitor-roles.mjs",
+    "team-access.mjs",
+    "client-meetings.mjs",
   ])
     await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(root, "qa", script)], {
@@ -44,6 +48,7 @@ try {
           PDC_BROWSER_CHANNEL: browserChannel,
           QA_BASE_URL: `http://127.0.0.1:${port}`,
           QA_OUTPUT_DIR: output,
+          QA_TEST_DATABASE: path.join(data, "pdc.sqlite"),
         },
         stdio: "inherit",
       });

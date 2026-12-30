@@ -4,13 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PDC Client Dashboard</title>
-    <link rel="stylesheet" href="./styles.css?v=20260626-5" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d7f267'/%3E%3Cpath fill='%2311261f' fill-rule='evenodd' d='M9 6h9a7 7 0 0 1 0 14h-4v6H9zm5 5v4h4a2 2 0 0 0 0-4z'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./styles.css?v=20261230.1" />
     <link rel="stylesheet" href="./crm.css?v=2" />
-    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <link rel="stylesheet" href="./monitoring.css" />
+    <link rel="stylesheet" href="./checkins.css" />
+    <link rel="stylesheet" href="./monitor-tools.css" />
+    <link rel="stylesheet" href="./meetings.css" />
+    <script src="./lucide.min.js"></script>
   </head>
   <body class="auth-pending">
     <section class="login-screen" id="loginScreen" aria-labelledby="loginTitle">
-      <div class="login-bg-word">Login</div>
       <div class="login-stage">
         <div class="login-brand">
           <div class="login-brand-mark">PDC</div>
@@ -19,27 +23,31 @@
             <span>Secure dashboard access</span>
           </div>
         </div>
-        <img
-          class="login-food login-food-left"
-          src="./assets/login-food.webp"
-          alt=""
-        />
-        <img
-          class="login-food login-food-right"
-          src="./assets/login-food.webp"
-          alt=""
-        />
-
         <form class="login-card" id="loginForm">
           <div class="login-heading">
             <h1 id="loginTitle">Login</h1>
-            <p>Access your PDC client dashboard.</p>
+            <p>Use the email assigned to you in Team.</p>
           </div>
+
+          <label class="login-field login-role">
+            <i data-lucide="user-round"></i>
+            <select id="loginRole" aria-label="Login role">
+              <option value="">Auto-detect my role</option>
+              <option value="admin">Admin</option>
+              <option value="coach">Coach</option>
+              <option value="salesperson">Sales</option>
+              <option value="finance">Accounts</option>
+              <option value="manager">Operations manager</option>
+              <option value="nutritionist">Nutritionist</option>
+              <option value="teamleader">Team leader</option>
+            </select>
+          </label>
 
           <label class="login-field">
             <i data-lucide="mail"></i>
             <input
               id="loginEmail"
+              aria-label="Email address"
               type="email"
               autocomplete="username"
               placeholder="Your email address"
@@ -51,6 +59,7 @@
             <i data-lucide="lock-keyhole"></i>
             <input
               id="loginPassword"
+              aria-label="Password"
               type="password"
               autocomplete="current-password"
               placeholder="Password"
@@ -82,142 +91,244 @@
       </div>
     </section>
 
-    <aside class="sidebar" aria-label="Dashboard navigation">
-      <div class="brand">
-        <div class="brand-mark">PDC</div>
-        <div>
-          <h1>Diet Counselling</h1>
-          <p>Client & payment control</p>
+    <main id="dashboardHome" hidden>
+      <header class="home-bar">
+        <div class="home-brand">
+          <span class="brand-mark">PDC</span>
+          Personal Diet Counselling
         </div>
+        <button type="button" id="homeLogout">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/>
+          </svg>
+          Logout
+        </button>
+      </header>
+      <div class="home-content">
+        <div class="home-heading">
+          <p id="homeAccount"></p>
+          <h1 id="homeTitle" tabindex="-1">Choose your dashboard</h1>
+        </div>
+        <nav aria-labelledby="homeTitle" class="dashboard-choices">
+          <a data-workspace="operations" href="#view-monitor">
+            <span class="choice-icon">
+              <svg viewBox="0 0 32 32" aria-hidden="true">
+                <path d="M11 5H8a3 3 0 0 0-3 3v18a3 3 0 0 0 3 3h16a3 3 0 0 0 3-3V8a3 3 0 0 0-3-3h-3M12 18l3 3 6-6"/>
+                <path d="M13 3a3 3 0 0 1 6 0h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" transform="translate(0 1)"/>
+              </svg>
+            </span>
+            Operations
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18m-6-6 6 6-6 6"/></svg>
+          </a>
+          <a data-workspace="sales" href="#view-crm">
+            <span class="choice-icon">
+              <svg viewBox="0 0 32 32" aria-hidden="true">
+                <circle cx="11" cy="9" r="5"/>
+                <circle cx="24" cy="12" r="4"/>
+                <path d="M1 27a10 10 0 0 1 20 0ZM22 19a8 8 0 0 1 9 8"/>
+              </svg>
+            </span>
+            Sales &amp; CRM
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18m-6-6 6 6-6 6"/></svg>
+          </a>
+          <a data-workspace="finance" href="#view-payments">
+            <span class="choice-icon">
+              <svg viewBox="0 0 32 32" aria-hidden="true">
+                <path d="M26 10V7a3 3 0 0 0-3.5-3L6 7A4 4 0 0 0 3 11v13a4 4 0 0 0 4 4h19a3 3 0 0 0 3-3v-2M3 10h23a3 3 0 0 1 3 3v2"/>
+                <path d="M30 15h-6a4 4 0 0 0 0 8h6a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1Z"/>
+                <circle cx="24" cy="19" r=".6"/>
+              </svg>
+            </span>
+            Payment &amp; Finance
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18m-6-6 6 6-6 6"/></svg>
+          </a>
+        </nav>
       </div>
+    </main>
 
+    <aside class="sidebar" aria-label="Dashboard navigation" hidden>
+      <div class="brand">
+        <span class="brand-mark">PDC</span>
+        <h1 id="dashboardTitle" tabindex="-1"></h1>
+      </div>
+      <a href="#home" class="home-link">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 12H4m7-7-7 7 7 7"/>
+        </svg>
+        Home
+      </a>
       <nav class="nav-links" aria-label="Main sections">
-        <a
-          href="#view-overview"
-          class="active"
-          data-view="view-overview"
-          onclick="event.stopImmediatePropagation(); switchView('view-overview'); return false;"
+        <a href="#view-monitor" data-view="view-monitor" data-group="operations"
+          ><i data-lucide="clipboard-check"></i><span>Client Monitoring</span></a
+        >
+        <a href="#view-overview" data-view="view-overview" data-group="operations"
           ><i data-lucide="layout-dashboard"></i><span>Overview</span></a
         >
-        <a
-          href="#view-clients"
-          data-view="view-clients"
-          onclick="event.stopImmediatePropagation(); switchView('view-clients'); return false;"
+        <a href="#view-meetings" data-view="view-meetings" data-group="operations"
+          ><i data-lucide="calendar-days"></i><span>Meetings</span></a
+        >
+        <a href="#view-clients" data-view="view-clients" data-group="operations"
           ><i data-lucide="users"></i><span>Clients</span></a
         >
-        <a
-          href="#view-payments"
-          data-view="view-payments"
-          onclick="event.stopImmediatePropagation(); switchView('view-payments'); return false;"
-          ><i data-lucide="wallet-cards"></i><span>Payments</span></a
-        >
-        <a
-          href="#view-history"
-          data-view="view-history"
-          onclick="event.stopImmediatePropagation(); switchView('view-history'); return false;"
+        <a href="#view-history" data-view="view-history" data-group="operations"
           ><i data-lucide="history"></i><span>History</span></a
         >
-        <a
-          href="#view-reminders"
-          data-view="view-reminders"
-          onclick="event.stopImmediatePropagation(); switchView('view-reminders'); return false;"
+        <a href="#view-reminders" data-view="view-reminders" data-group="operations"
           ><i data-lucide="bell-ring"></i><span>Reminders</span></a
         >
-        <a href="#view-crm" data-view="view-crm"
+        <a href="#view-operations" data-view="view-operations" data-group="operations"
+          ><i data-lucide="list-checks"></i><span>Operations</span></a
+        >
+        <a href="#view-team" data-view="view-team" data-group="operations"
+          ><i data-lucide="users-round"></i><span>Team</span></a
+        >
+        <a href="#view-crm" data-view="view-crm" data-group="sales"
           ><i data-lucide="phone"></i><span>CRM</span></a
         >
-        <a href="#view-sales-reports" data-view="view-sales-reports"
+        <a href="#view-sales-reports" data-view="view-sales-reports" data-group="sales"
           ><i data-lucide="chart-no-axes-combined"></i
           ><span>Sales Reports</span></a
         >
-        <a href="#view-services" data-view="view-services"
+        <a href="#view-services" data-view="view-services" data-group="sales"
           ><i data-lucide="layers"></i><span>Services</span></a
         >
-        <a href="#view-operations" data-view="view-operations"
-          ><i data-lucide="list-checks"></i><span>Operations</span></a
+        <a href="#view-payments" data-view="view-payments" data-group="finance"
+          ><i data-lucide="wallet-cards"></i><span>Payments</span></a
         >
-        <a href="#view-team" data-view="view-team"
-          ><i data-lucide="users-round"></i><span>Team</span></a
+        <a href="#view-installments" data-view="view-installments" data-group="finance"
+          ><i data-lucide="receipt"></i><span>Installments</span></a
+        >
+        <a href="#view-purchases" data-view="view-purchases" data-group="finance"
+          ><i data-lucide="shopping-bag"></i><span>Purchases</span></a
+        >
+        <a href="#view-commission" data-view="view-commission" data-group="finance"
+          ><i data-lucide="percent"></i><span>Commission</span></a
         >
       </nav>
 
+      <button class="primary-button" id="newClientButton" aria-label="New Client" title="New Client" type="button" hidden>
+        <i data-lucide="user-plus"></i><span>New Client</span>
+      </button>
       <div class="sidebar-footer">
-        <p>Today</p>
-        <strong id="todayLabel">-</strong>
+        <strong id="todayLabel"></strong>
+        <button id="accountToggle" type="button" aria-label="Account and tools" title="Account and tools" popovertarget="accountMenu">
+          <i data-lucide="circle-user-round"></i>
+          <span id="signedInUser"></span>
+          <i data-lucide="ellipsis"></i>
+        </button>
       </div>
+      <div class="dashboard-menu" id="accountMenu" popover="auto" role="group" aria-label="Account and tools">
+        <div id="accountName"></div>
+        <button type="button" data-crm="change-password"><i data-lucide="key-round"></i>Change password</button>
+        <button id="notifyButton" type="button" hidden><i data-lucide="bell"></i>Enable notifications</button>
+        <button id="exportButton" type="button" hidden><i data-lucide="download"></i>Export clients</button>
+        <button id="importButton" class="file-button" type="button" hidden><i data-lucide="upload"></i>Import clients</button>
+        <button id="logoutButton" type="button"><i data-lucide="log-out"></i>Logout</button>
+      </div>
+      <input id="importFile" type="file" accept="application/json" hidden />
     </aside>
 
-    <main class="app-shell">
-      <header class="topbar">
-        <div>
-          <p class="eyebrow">Personal Diet Counselling</p>
-          <h2>PDC Operations Dashboard</h2>
-          <span id="signedInUser"></span>
-        </div>
-        <div class="topbar-actions">
-          <button class="ghost-button" type="button" data-crm="change-password">
-            My password
-          </button>
-          <button
-            class="icon-button"
-            id="notifyButton"
-            type="button"
-            title="Enable notifications"
-            aria-label="Enable notifications"
-            onclick="event.stopImmediatePropagation(); enableNotifications(); return false;"
-          >
-            <i data-lucide="bell"></i>
-          </button>
-          <button
-            class="ghost-button"
-            id="logoutButton"
-            type="button"
-            onclick="event.stopImmediatePropagation(); logoutDashboard(); return false;"
-          >
-            <i data-lucide="log-out"></i>
-            Logout
-          </button>
-          <button
-            class="ghost-button"
-            id="exportButton"
-            type="button"
-            onclick="event.stopImmediatePropagation(); exportData(); return false;"
-          >
-            <i data-lucide="download"></i>
-            Export
-          </button>
-          <label class="ghost-button file-button">
-            <i data-lucide="upload"></i>
-            Import
-            <input id="importFile" type="file" accept="application/json" />
-          </label>
-          <button
-            class="primary-button"
-            id="newClientButton"
-            type="button"
-            onclick="event.stopImmediatePropagation(); switchView('view-clients'); resetForm(); document.querySelector('.form-panel').scrollIntoView({ behavior: 'smooth', block: 'start' }); return false;"
-          >
-            <i data-lucide="user-plus"></i>
-            New Client
-          </button>
-        </div>
-      </header>
-
+    <main class="app-shell" hidden>
       <div id="crmStatus" role="status"></div>
+      <div id="view-monitor" class="page-section"></div>
       <div id="view-crm" class="page-section"></div>
       <div id="view-sales-reports" class="page-section"></div>
       <div id="view-services" class="page-section"></div>
       <div id="view-operations" class="page-section"></div>
       <div id="view-team" class="page-section"></div>
-      <div id="view-overview" class="page-section active">
-        <section class="panel sync-panel" aria-labelledby="syncTitle">
+      <div id="view-meetings" class="page-section"></div>
+      <div id="view-overview" class="page-section">
+        <section
+          id="overview"
+          class="overview-grid"
+          aria-label="Dashboard summary"
+        >
+          <article class="metric accent-teal">
+            <p>Active Clients</p>
+            <strong id="totalClients">0</strong>
+          </article>
+          <article class="metric accent-blue">
+            <div class="overview-meeting-label">
+              <p>Meetings this month</p>
+              <button type="button" id="overviewMeetingsLink" data-overview-meetings="" aria-label="Open meeting calendar" title="Open meeting calendar" hidden>
+                <i data-lucide="calendar-days"></i>
+              </button>
+            </div>
+            <div class="overview-meeting-total"><strong id="monthMeetings">0</strong><small id="monthMeetingsSummary"></small></div>
+          </article>
+          <article class="metric accent-amber">
+            <p>Pending Payment</p>
+            <strong id="pendingAmount">₹0</strong>
+          </article>
+          <article class="metric accent-rose">
+            <p>Due within 7 days</p>
+            <strong id="dueSoonCount">0</strong>
+          </article>
+        </section>
+
+        <section
+          class="panel nutritionist-overview"
+          aria-labelledby="nutritionistOverviewTitle"
+        >
           <div class="panel-heading">
             <div>
-              <p class="eyebrow">Google Sheet</p>
-              <h3 id="syncTitle">Auto Sync Settings</h3>
+              <h3 id="nutritionistOverviewTitle">
+                Nutritionist overview
+              </h3>
             </div>
-            <span class="badge" id="syncStatus">Not connected</span>
+            <label class="compact-select">
+              Nutritionist
+              <select id="overviewNutritionist">
+                <option value="Dr Luv Patel">Dr Luv Patel</option>
+                <option value="Dt Nilesh Lakhani">Dt Nilesh Lakhani</option>
+              </select>
+            </label>
           </div>
+
+          <div
+            class="overview-mini-grid"
+            aria-label="Selected nutritionist summary"
+          >
+            <article>
+              <span>Total Clients</span>
+              <strong id="nutritionistTotalClients">0</strong>
+            </article>
+            <article>
+              <span>Active Clients</span>
+              <strong id="nutritionistActiveClients">0</strong>
+            </article>
+            <article>
+              <span>Old Clients</span>
+              <strong id="nutritionistOldClients">0</strong>
+            </article>
+            <article>
+              <span>Meetings this month</span>
+              <div class="overview-meeting-total"><strong id="nutritionistMonthMeetings">0</strong><small id="nutritionistMeetingSummary"></small></div>
+            </article>
+          </div>
+
+          <div class="table-heading nutritionist-actions">
+            <div>
+              <h3 id="nutritionistClientTitle">Dr Luv Patel Clients</h3>
+            </div>
+            <button
+              class="primary-button small"
+              id="shareNutritionistMeetingsButton"
+              type="button"
+              onclick="event.stopImmediatePropagation(); shareNutritionistMeetings(); return false;"
+            >
+              <i data-lucide="message-circle"></i>
+              Share Monthly Meeting List
+            </button>
+          </div>
+          <div
+            class="nutritionist-client-list"
+            id="nutritionistClientList"
+          ></div>
+        </section>
+
+        <details class="panel sync-panel">
+          <summary id="syncTitle">Google Sheets sync <span class="badge" id="syncStatus">Not connected</span></summary>
           <div class="sync-row">
             <label>
               Apps Script Web App URL
@@ -254,97 +365,7 @@
               Sync All
             </button>
           </div>
-        </section>
-
-        <section
-          id="overview"
-          class="overview-grid"
-          aria-label="Dashboard summary"
-        >
-          <article class="metric accent-teal">
-            <p>Active Clients</p>
-            <strong id="totalClients">0</strong>
-            <span>Active PDC plans</span>
-          </article>
-          <article class="metric accent-blue">
-            <p>This Month Meetings</p>
-            <strong id="monthMeetings">0</strong>
-            <span>Scheduled reviews</span>
-          </article>
-          <article class="metric accent-amber">
-            <p>Pending Payment</p>
-            <strong id="pendingAmount">₹0</strong>
-            <span>Collectable balance</span>
-          </article>
-          <article class="metric accent-rose">
-            <p>Due Soon</p>
-            <strong id="dueSoonCount">0</strong>
-            <span>Next 7 days</span>
-          </article>
-        </section>
-
-        <section
-          class="panel nutritionist-overview"
-          aria-labelledby="nutritionistOverviewTitle"
-        >
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Nutritionist overview</p>
-              <h3 id="nutritionistOverviewTitle">
-                Client Performance by Nutritionist
-              </h3>
-            </div>
-            <label class="compact-select">
-              Nutritionist
-              <select id="overviewNutritionist">
-                <option value="Dr Luv Patel">Dr Luv Patel</option>
-                <option value="Dt Nilesh Lakhani">Dt Nilesh Lakhani</option>
-              </select>
-            </label>
-          </div>
-
-          <div
-            class="overview-mini-grid"
-            aria-label="Selected nutritionist summary"
-          >
-            <article>
-              <span>Total Clients</span>
-              <strong id="nutritionistTotalClients">0</strong>
-            </article>
-            <article>
-              <span>Active Clients</span>
-              <strong id="nutritionistActiveClients">0</strong>
-            </article>
-            <article>
-              <span>Old Clients</span>
-              <strong id="nutritionistOldClients">0</strong>
-            </article>
-            <article>
-              <span>This Month Meetings</span>
-              <strong id="nutritionistMonthMeetings">0</strong>
-            </article>
-          </div>
-
-          <div class="table-heading nutritionist-actions">
-            <div>
-              <p class="eyebrow">Client details</p>
-              <h3 id="nutritionistClientTitle">Dr Luv Patel Clients</h3>
-            </div>
-            <button
-              class="primary-button small"
-              id="shareNutritionistMeetingsButton"
-              type="button"
-              onclick="event.stopImmediatePropagation(); shareNutritionistMeetings(); return false;"
-            >
-              <i data-lucide="message-circle"></i>
-              Share Monthly Meeting List
-            </button>
-          </div>
-          <div
-            class="nutritionist-client-list"
-            id="nutritionistClientList"
-          ></div>
-        </section>
+        </details>
       </div>
 
       <div id="view-reminders" class="page-section">
@@ -355,7 +376,6 @@
         >
           <div class="panel-heading">
             <div>
-              <p class="eyebrow">Action required</p>
               <h3 id="reminderTitle">Meeting & Follow-up Reminders</h3>
             </div>
             <button
@@ -376,158 +396,150 @@
 
       <div id="view-clients" class="page-section">
         <div class="clients-layout">
-          <section class="panel form-panel" aria-labelledby="clientFormTitle">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">Entry</p>
-                <h3 id="clientFormTitle">Add / Update Client</h3>
+          <div id="clientEditor" hidden>
+            <section class="panel form-panel" aria-labelledby="clientFormTitle">
+              <div class="panel-heading">
+                <div>
+                  <h3 id="clientFormTitle">New client</h3>
+                </div>
+                <button class="icon-button" id="resetFormButton" type="button"
+                  title="Close editor" aria-label="Close editor"><i data-lucide="x"></i></button>
               </div>
-              <button
-                class="icon-button subtle"
-                id="resetFormButton"
-                type="button"
-                title="Clear form"
-                aria-label="Clear form"
-                onclick="event.stopImmediatePropagation(); resetForm(); return false;"
-              >
-                <i data-lucide="rotate-ccw"></i>
-              </button>
-            </div>
+              <form id="clientForm" class="client-form" novalidate>
+                <input type="hidden" id="clientId" />
 
-            <form id="clientForm" class="client-form" novalidate>
-              <input type="hidden" id="clientId" />
-
-              <label>
-                Client Name
-                <input
-                  id="clientName"
-                  required
-                  placeholder="e.g. Riya Sharma"
-                />
-              </label>
-              <label>
-                Mobile Number
-                <input
-                  id="phone"
-                  required
-                  placeholder="e.g. 9876543210"
-                  inputmode="tel"
-                />
-              </label>
-
-              <div class="field-row">
                 <label>
-                  Plan Months
-                  <select id="planMonths" required>
-                    <option value="1">One Time</option>
-                    <option value="3" selected>3 Month</option>
-                    <option value="6">6 Month</option>
-                    <option value="12">12 Month</option>
-                  </select>
-                </label>
-                <label>
-                  Service Amount
+                  Client Name
                   <input
-                    id="serviceAmount"
+                    id="clientName"
                     required
-                    type="number"
-                    min="0"
-                    value="0"
-                  />
-                </label>
-              </div>
-
-              <label>
-                Nutritionist
-                <select id="nutritionist" required>
-                  <option value="Dr Luv Patel">Dr Luv Patel</option>
-                  <option value="Dt Nilesh Lakhani">Dt Nilesh Lakhani</option>
-                </select>
-              </label>
-
-              <div class="field-row">
-                <label>
-                  Start Date
-                  <input id="startDate" required type="date" />
-                </label>
-                <label>
-                  End Date
-                  <input id="endDate" required type="date" />
-                </label>
-              </div>
-
-              <div class="field-row">
-                <label>
-                  Next PDC Meeting
-                  <input id="meetingDate" required type="date" />
-                </label>
-                <label>
-                  Payment Mode
-                  <select id="paymentMode">
-                    <option value="Online">Online</option>
-                    <option value="Cash">Cash</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Card">Card</option>
-                  </select>
-                </label>
-              </div>
-
-              <div class="field-row">
-                <label>
-                  Payment Received
-                  <input
-                    id="receivedAmount"
-                    required
-                    type="number"
-                    min="0"
-                    value="0"
+                    placeholder="e.g. Riya Sharma"
                   />
                 </label>
                 <label>
-                  Status
-                  <select id="status">
-                    <option value="Active">Active</option>
-                    <option value="Interested">Interested</option>
-                    <option value="Completed">Completed</option>
-                    <option value="Paused">Paused</option>
+                  Mobile Number
+                  <input
+                    id="phone"
+                    required
+                    placeholder="e.g. 9876543210"
+                    inputmode="tel"
+                  />
+                </label>
+
+                <label>
+                  Service or condition
+                  <input id="clientServiceName" maxlength="120" list="clientServiceSuggestions" placeholder="Choose or type" />
+                  <datalist id="clientServiceSuggestions"></datalist>
+                </label>
+
+                <div class="field-row">
+                  <label>
+                    Plan Months
+                    <select id="planMonths" required>
+                      <option value="1">One Time</option>
+                      <option value="3" selected>3 months</option>
+                      <option value="6">6 months</option>
+                      <option value="12">12 months</option>
+                    </select>
+                  </label>
+                  <label>
+                    Service Amount
+                    <input
+                      id="serviceAmount"
+                      required
+                      type="number"
+                      min="0"
+                      value="0"
+                    />
+                  </label>
+                </div>
+
+                <label>
+                  Nutritionist
+                  <select id="nutritionist" required>
+                    <option value="Dr Luv Patel">Dr Luv Patel</option>
+                    <option value="Dt Nilesh Lakhani">Dt Nilesh Lakhani</option>
                   </select>
                 </label>
-              </div>
 
-              <label>
-                Follow-up Date
-                <input id="followUpDate" type="date" />
-              </label>
+                <div class="field-row">
+                  <label>
+                    Start Date
+                    <input id="startDate" required type="date" />
+                  </label>
+                  <label>
+                    End Date
+                    <input id="endDate" required type="date" />
+                  </label>
+                </div>
 
-              <label>
-                Notes
-                <textarea
-                  id="notes"
-                  rows="3"
-                  placeholder="Diet focus, special condition, follow-up points"
-                ></textarea>
-              </label>
+                <div class="field-row">
+                  <label>
+                    Next PDC Meeting
+                    <input id="meetingDate" required type="date" />
+                  </label>
+                  <label>
+                    Payment Mode
+                    <select id="paymentMode">
+                      <option value="Online">Online</option>
+                      <option value="Cash">Cash</option>
+                      <option value="UPI">UPI</option>
+                      <option value="Card">Card</option>
+                    </select>
+                  </label>
+                </div>
 
-              <button
-                class="primary-button full"
-                id="saveClientButton"
-                type="button"
-                onclick="event.stopImmediatePropagation(); handleSubmit(event); return false;"
-              >
-                <i data-lucide="save"></i>
-                Save Client
-              </button>
-              <p class="form-note">
-                Monthly PDC schedule is created automatically from the start
-                date and plan duration.
-              </p>
-              <p class="form-status" id="formStatus" aria-live="polite">
-                Ready to save client details.
-              </p>
-              <div class="save-proof" id="saveProof" hidden></div>
-            </form>
-          </section>
+                <div class="field-row">
+                  <label>
+                    Payment Received
+                    <input
+                      id="receivedAmount"
+                      required
+                      type="number"
+                      min="0"
+                      value="0"
+                    />
+                  </label>
+                  <label>
+                    Status
+                    <select id="status" aria-describedby="serviceStatusHint">
+                      <option value="Active">Active</option>
+                      <option value="Interested">Interested</option>
+                      <option value="Completed">Completed</option>
+                      <option value="Paused">Paused</option>
+                      <option value="Stopped">Stopped</option>
+                    </select>
+                  </label>
+                </div>
 
+                <label>
+                  Follow-up Date
+                  <input id="followUpDate" type="date" />
+                </label>
+
+                <label>
+                  Notes
+                  <textarea
+                    id="notes"
+                    rows="3"
+                    placeholder="Diet, goals or follow-up"
+                  ></textarea>
+                </label>
+
+                <button
+                  class="primary-button full"
+                  id="saveClientButton"
+                  type="button"
+                  onclick="event.stopImmediatePropagation(); handleSubmit(event); return false;"
+                >
+                  <i data-lucide="save"></i>
+                  Save Client
+                </button>
+                <small id="serviceStatusHint" role="status" hidden></small>
+                <p class="form-status" id="formStatus" aria-live="polite"></p>
+              </form>
+            </section>
+          </div>
           <section
             id="clients"
             class="panel data-panel"
@@ -535,27 +547,28 @@
           >
             <div class="panel-heading table-heading">
               <div>
-                <p class="eyebrow">Database</p>
-                <h3 id="clientsTitle">Client Records</h3>
+                <h3 id="clientsTitle">Client records</h3>
               </div>
               <div class="table-tools">
                 <div class="search-box">
                   <i data-lucide="search"></i>
                   <input
-                    id="searchInput"
-                    placeholder="Search client, phone, status"
+                    id="searchInput" aria-label="Search clients"
+                    placeholder="Name, phone or status"
                   />
                 </div>
                 <select id="statusFilter" aria-label="Filter by status">
-                  <option value="All">All Status</option>
+                  <option value="All">All statuses</option>
                   <option value="Active">Active</option>
                   <option value="Interested">Interested</option>
                   <option value="Completed">Completed</option>
                   <option value="Paused">Paused</option>
+                  <option value="Stopped">Stopped</option>
                 </select>
               </div>
             </div>
 
+            <div class="save-proof" id="saveProof" hidden></div>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -588,7 +601,6 @@
         >
           <div class="panel-heading table-heading">
             <div>
-              <p class="eyebrow">Client workflow</p>
               <h3 id="historyTitle">Meetings, Installments & Renewal</h3>
             </div>
             <select
@@ -663,18 +675,34 @@
         </section>
       </div>
 
+      <div id="view-installments" class="page-section"></div>
+      <div id="view-purchases" class="page-section"></div>
+      <div id="view-commission" class="page-section"></div>
       <div id="view-payments" class="page-section">
+        <div class="crm-page-heading">
+          <div>
+            <h2>PDC payments</h2>
+          </div>
+        </div>
+        <section class="overview-grid" aria-label="PDC client balances">
+          <article class="metric accent-blue">
+            <p>Total plan value</p><strong id="planValue">₹0</strong>
+          </article>
+          <article class="metric accent-teal">
+            <p>Received</p><strong id="receivedTotal">₹0</strong>
+          </article>
+          <article class="metric accent-amber">
+            <p>Pending</p><strong id="paymentPending">₹0</strong>
+          </article>
+          <article class="metric accent-rose">
+            <p>Clients with a balance</p><strong id="pendingClients">0</strong>
+          </article>
+        </section>
         <section
           id="payments"
           class="panel payment-panel"
-          aria-labelledby="paymentsTitle"
+          aria-label="Payment summary"
         >
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Accounts</p>
-              <h3 id="paymentsTitle">Payment Summary</h3>
-            </div>
-          </div>
           <div class="payment-grid">
             <div class="chart-card">
               <div class="donut" id="paymentDonut" style="--percent: 0">
@@ -685,7 +713,10 @@
                 <strong id="collectionText">₹0 received of ₹0</strong>
               </div>
             </div>
-            <div class="ledger" id="ledgerList"></div>
+            <div class="ledger">
+              <h4>Outstanding balances</h4>
+              <div id="ledgerList"></div>
+            </div>
           </div>
         </section>
       </div>
@@ -694,9 +725,15 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     <dialog id="crmDialog" aria-labelledby="crmDialogTitle"></dialog>
-    <script src="./app.js?v=2"></script>
+    <script src="./app.js?v=5"></script>
     <script src="./calendar-ui.js?v=1"></script>
-    <script src="./operations.js?v=4"></script>
-    <script src="./crm.js?v=3"></script>
+    <script src="./operations.js?v=6"></script>
+    <script src="./reminders.js"></script>
+    <script src="./checkins.js"></script>
+    <script src="./monitor-tools.js"></script>
+    <script src="./monitoring.js"></script>
+    <dialog id="mtDialog" aria-labelledby="mtDialogTitle"></dialog>
+    <script src="./meetings.js"></script>
+    <script src="./crm.js?v=5"></script>
   </body>
 </html>

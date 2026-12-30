@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex,nofollow,noarchive">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>Weekly feedback · PDC</title>
+    <link rel="stylesheet" href="./weekly-form.css">
+    <script defer src="./weekly-form.js"></script>
+  </head>
+  <body>
+    <header class="brand"><b>PDC</b> Personal Diet Counselling</header>
+    <main>
+      <p role="status">Opening your weekly form…</p>
+      <noscript>Turn on JavaScript to open this form.</noscript>
+    </main>
+    <template id="survey">
+      <form id="weeklyForm" method="post" autocomplete="off">
+        <header class="intro">
+          <h1>Weekly feedback</h1>
+          <p class="identity"><strong id="clientName"></strong><span id="weekDates"></span></p>
+          <p id="previewNotice" hidden>Preview only. Your answers won’t be saved.</p>
+        </header>
+        <div class="section">
+          <label class="weight">Current weight <span class="required" aria-hidden="true">*</span>
+            <span class="weight-field">
+              <input name="weight" type="number" inputmode="decimal" min="1" max="500" step="any" required placeholder="Enter your weight">
+              <span>kg</span>
+            </span>
+          </label>
+          <fieldset data-rating="satisfaction">
+            <legend>Overall satisfaction <span class="required" aria-hidden="true">*</span></legend>
+            <div class="scale"></div>
+            <div class="ends" aria-hidden="true"><span>Very dissatisfied</span><span>Very satisfied</span></div>
+          </fieldset>
+          <fieldset data-rating="support">
+            <legend>Coach support <span class="required" aria-hidden="true">*</span></legend>
+            <div class="scale"></div>
+            <div class="ends" aria-hidden="true"><span>Poor</span><span>Excellent</span></div>
+          </fieldset>
+        </div>
+        <div class="section comments">
+          <label>Your review <small>Optional</small>
+            <textarea name="review" rows="2" maxlength="2000" placeholder="How was your experience this week?"></textarea>
+          </label>
+          <label>Feedback for your coach <small>Optional</small>
+            <textarea name="comments" rows="2" maxlength="3000" placeholder="What could your coach help you with?"></textarea>
+          </label>
+        </div>
+        <details>
+          <summary>Weekly habits <small>Optional</small></summary>
+          <div class="habits">
+            <label>Diet followed (%)
+              <input type="number" name="diet" min="0" max="100" step="any" inputmode="decimal">
+            </label>
+            <label>Water (litres/day)
+              <input type="number" name="water" min="0" max="20" step="any" inputmode="decimal">
+            </label>
+            <label>Exercise (min/day)
+              <input type="number" name="exercise" min="0" max="1440" step="1" inputmode="numeric">
+            </label>
+            <label>Energy (1–5)
+              <select name="energy"></select>
+            </label>
+            <label>Sleep quality (1–5)
+              <select name="sleep"></select>
+            </label>
+          </div>
+        </details>
+        <p id="error" role="alert" tabindex="-1" hidden></p>
+        <footer>
+          <p><span class="required">*</span> Required. Shared with your coaching team.</p>
+          <button type="submit">Submit feedback</button>
+        </footer>
+      </form>
+    </template>
+  </body>
+</html>
