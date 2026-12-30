@@ -1,3 +1,4 @@
+import {readLP} from "./cfl-lp.js";
 import { createMonitoring } from "./monitoring-api.js";
 import { can, effectivePages, pageCatalog, validatePages } from "./access-policy.js";
 import { createMonitorReports } from "./monitor-reports.js";
@@ -672,6 +673,16 @@ const server = http.createServer(async (req, res) => {
         invalidateSessions(u.id);
         audit(u, "password_changed", u.id);
         return json({ ok: true });
+      }
+      if (p === "/api/cfl-lp" && req.method === "GET") {
+        if (u.role !== "admin") fail("Admin access required.", 403);
+        requirePage(u,"crm");
+        if (!process.env.CFL_LP_DATABASE_URL) fail("CFL LP connection is not configured.", 503);
+        try {
+          return json(await readLP());
+        } catch {
+          fail("CFL LP feed unavailable. Check the read-only connection.", 503);
+        }
       }
       if (p === "/api/state" && req.method === "GET") return json(snapshot(u));
       if (p === "/api/finance/installment" && req.method === "POST") {

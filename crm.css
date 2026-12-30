@@ -896,3 +896,8 @@ button.sales-stat:is(:focus-visible,[aria-pressed="true"]) { outline: 2px solid 
   #crmDialog .coach-search { grid-template-columns:1fr 1fr; }
   #crmDialog .coach-clients label { gap:7px; padding:8px; font-size:13px; }
 }
+
+.lp-switch { margin: 0 0 1rem; }
+.lp-switch button { border: 1px solid #b6c9ce; border-radius: 8px; background: white; color: #164551; padding: .6rem 1rem; cursor: pointer; }
+.lp-switch button[aria-pressed="true"] { background: #115e59; color: white; }
+.page-section.lp-active > :not(.lp-switch):not(.lp-panel), .lp-panel[hidden] { display:none !important; }

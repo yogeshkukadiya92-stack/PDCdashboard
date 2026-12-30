@@ -280,6 +280,85 @@
       if (!entry.lastCall || call.createdAt > entry.lastCall.createdAt) entry.lastCall=call;
     }
   }
+  function mountLP(view) {
+    if (currentUser.role !== "admin" || !canView("crm")) { view.classList.remove("lp-active"); return; }
+    const bar = document.createElement("div");
+    bar.className = "crm-row-actions crm-periods lp-switch";
+    bar.innerHTML = '<button type="button">PDC</button><button type="button">CFL · LP only</button>';
+    const [local,remote] = bar.children;
+    const panel = document.createElement("section");
+    panel.className = "panel crm-panel lp-panel";
+    view.prepend(bar,panel);
+    function select(lp) {
+      view.classList.toggle("lp-active",lp);
+      panel.hidden = !lp;
+      local.setAttribute("aria-pressed",String(!lp));
+      remote.setAttribute("aria-pressed",String(lp));
+    }
+    local.onclick = () => select(false);
+    remote.onclick = async () => {
+      select(true);
+      remote.disabled = true;
+      panel.textContent = "Loading LP leads and calls…";
+      try {
+        const {leads,calls} = await api("/api/cfl-lp");
+        if (!panel.isConnected) return;
+        panel.innerHTML = `<div class="crm-page-heading"><h2>CFL · LP only</h2><button type="button" class="ghost-button">Refresh</button></div>
+          <p>Read only · Only LP workshops · IST dates · CFL CallFlow and imported calls.</p>
+          <div class="crm-filters"><label>Search leads<input type="search" placeholder="Name or mobile"></label>
+          <label>From<input type="date"></label><label>To<input type="date"></label>
+          <label>Show<select><option>Leads</option><option>Calls</option></select></label></div>
+          <div class="lp-results" aria-live="polite"></div>`;
+        panel.querySelector("button").onclick = () => remote.click();
+        const [search,from,to] = panel.querySelectorAll("input");
+        const list = panel.querySelector("select");
+        const results = panel.querySelector(".lp-results");
+        const day = value => {
+          const ms = Date.parse(value);
+          return Number.isFinite(ms) ? new Date(ms+19800000).toISOString().slice(0,10) : "";
+        };
+        const within = value => (!from.value || day(value)>=from.value) && (!to.value || (day(value) && day(value)<=to.value));
+        let limit;
+        function draw(reset=true) {
+          if (reset) limit=50;
+          if (from.value && to.value && from.value>to.value) {
+            results.textContent="Choose an end date on or after the start date.";
+            return;
+          }
+          const q=search.value.trim().toLowerCase();
+          const matched = new Map(leads.filter(l => [l.name,l.phone].join(" ").toLowerCase().includes(q)).map(l=>[l.id,l]));
+          const created = [...matched.values()].filter(l=>within(l.createdAt));
+          const attempts = (calls || []).filter(c=>matched.has(c.leadId) && within(c.startedAt))
+            .sort((a,b)=>Date.parse(b.startedAt)-Date.parse(a.startedAt));
+          const counts = new Map();
+          for (const c of attempts) counts.set(c.leadId,(counts.get(c.leadId)||0)+1);
+          const showCalls = list.value==="Calls";
+          const rows=showCalls ? attempts : created;
+          const headers=showCalls ? ["Lead","Salesperson","Started (IST)","Outcome","Talk time"] : ["Lead","Mobile","Owner","Stage","Created (IST)","Calls in period"];
+          results.innerHTML = metrics([["Leads created",created.length],["Calls",calls ? attempts.length : "—"],
+            ["Connected",calls ? attempts.filter(c=>c.connected).length : "—"],
+            ["Talk time",calls ? duration(attempts.reduce((n,c)=>n+c.duration,0)) : "—"]]) +
+            (calls ? "" : "<p>Call data unavailable in CFL.</p>") +
+            "<p>Lead dates use creation time. Calls include older LP leads called during the period.</p>" +
+            table(headers,rows.slice(0,limit).map(r=>showCalls ?
+              [e(matched.get(r.leadId).name),e(r.actor),when(r.startedAt),e(r.outcome),duration(r.duration)] :
+              [e(r.name),e(r.phone),e(r.owner || "Unassigned"),e(r.stage),day(r.createdAt) || "—",calls ? counts.get(r.id)||0 : "—"])) +
+            (rows.length>limit ? '<button type="button" class="ghost-button">Show more</button>' : "");
+          const more=results.querySelector("button");
+          if (more) more.onclick=()=>{limit+=50;draw(false);};
+        }
+        for (const field of [search,from,to,list]) field.oninput=()=>draw();
+        draw();
+      } catch (err) {
+        panel.textContent = err.message || "CFL data unavailable.";
+      } finally {
+        remote.disabled = false;
+      }
+    };
+    const active=view.classList.contains("lp-active");
+    select(active);
+    if (active) remote.click();
+  }
   function renderCRM() {
     const el = document.querySelector("#view-crm");
     const hasRecords = !!(state.leads.length || state.calls.length || state.sales.length);
@@ -352,6 +431,7 @@
       target.focus({preventScroll:true});
       target.scrollIntoView({block:"center",behavior:"instant"});
     };
+    mountLP(el);
     selectSalesGroup = salesOverview.mountSalesOverview(el.querySelector("#salesOverview"), data, salesView, showSalesGroup, switchSalesSource);
   }
   function showSalesGroup(label, ids, move, statuses, drill, monthIds) {
@@ -666,6 +746,7 @@
       <p>Dates use IST. Leads use creation dates, calls use call dates and purchases use confirmation dates. ${month ? "Workload counts leads created in the selected month." : "Current workload includes all dates."} Two services bought by one person count as two purchases and one buyer. Collections show the current balance for purchases in the selected period.</p>
       <p>Talk time excludes calls without a recorded duration. Lead conversion uses leads created in the period. Call conversion uses distinct connected leads. Admin calls appear in service and source totals and the call log. The salesperson table covers salespeople only.</p></details></section>`;
     view.querySelector("#reportMode")?.addEventListener("change",event=>switchSalesSource(event.target.value,"reportMode"));
+    mountLP(view);
     salesOverview.bindMonthInput(view.querySelector("#reportMonth"),salesView,() => {
       renderCRM();
       loadReports(salesOverview.dateRange(salesView.period,salesView.month))
