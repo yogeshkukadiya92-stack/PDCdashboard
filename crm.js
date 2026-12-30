@@ -133,7 +133,7 @@
     document.querySelector("#crmStatus").replaceChildren();
   }
   window.resetCRMAccess = () => {
-    lpVersion++; lp=null; lpError="";
+    lpVersion++; lp=null; lpError=""; lpBusy=false; lpAt=0;
     state = null;
     reports = [];
     reportTab = "salespeople";
@@ -154,6 +154,7 @@
         currentUser = null;
         applyAuthState();
       }
+      if (state?.lpEnabled && !next.lpEnabled) window.resetCRMAccess();
       state = next;
       currentUser = state.user;
       clients = state.clients.map(normalizeClient);
@@ -203,7 +204,10 @@
       if (wasMonitoring && location.hash === "#view-monitor")
         window.monitorRefresh?.().catch(toast);
       if (currentUser.role !== "finance") await window.operationsRefresh?.(state);
-      if (salesView.source==="lp" && state.lpEnabled) reloadLP().catch(toast);
+      if (salesView.source==="lp" && state.lpEnabled) {
+        await loadReports();
+        reloadLP().catch(toast);
+      }
       else if (canView("sales-reports")) await loadReports();
     } finally {
       refreshing = false;
@@ -257,14 +261,14 @@
       if (!entry.lastCall || call.createdAt > entry.lastCall.createdAt) entry.lastCall=call;
     }
   }
-  let lp, lpError="", lpVersion=0;
+  let lp, lpError="", lpVersion=0, lpBusy=false, lpAt=0;
   function sourceBar() {
     if (!state.lpEnabled) return "";
     const active=salesView.source==="lp";
     return `<div class="crm-row-actions lp-switch">
       <button type="button" data-crm="source-lp" aria-pressed="${active}">CFL · LP only</button>
       <button type="button" data-crm="source-pdc" aria-pressed="${!active}">PDC records</button>
-      ${active ? button("reload-lp","Refresh CFL") : ""}
+      ${active ? button("reload-lp","Refresh CFL") + '<small data-lp-status role="status">'+e(lpStatus())+'</small>' : ""}
       ${active ? "<small>Read only · LP leads and calls · Payment and follow-up data unavailable</small>" : ""}
     </div>`;
   }
@@ -273,21 +277,37 @@
     el.innerHTML=sourceBar()+`<p role="status">${e(lpError || "Loading CFL leads and calls…")}</p>`;
     return true;
   }
-  async function reloadLP() {
+  function lpStatus() {
+    if (!lp) return "";
+    const time=new Date(lpAt).toLocaleTimeString("en-IN");
+    return (lpBusy ? "Refreshing… · " : lpError ? "Refresh failed · " : "")+"Last updated "+time;
+  }
+  function updateLPStatus() {
+    document.querySelectorAll("[data-lp-status]").forEach(el=>el.textContent=lpStatus());
+  }
+  async function reloadLP(force=false) {
+    if (lpBusy || (!force && lp && Date.now()-lpAt<120000)) return;
     const version=++lpVersion;
-    lp=null;
+    lpBusy=true;
     lpError="";
-    reportRevision++;
-    renderCRM();
-    await loadReports();
+    updateLPStatus();
     try {
-      const data=await api("/api/cfl-lp");
+      const data=await api("/api/cfl-lp"+(force ? "?refresh=1" : ""));
       if (version!==lpVersion || !state?.lpEnabled) return;
+      if (!Array.isArray(data.leads) || !Array.isArray(data.calls)) throw new Error("Invalid CFL response");
       lp={...data,user:state.user};
+      lpAt=data.fetchedAt || Date.now();
     } catch(err) {
       if (version!==lpVersion || !state?.lpEnabled) return;
       lpError=err.message;
+      if (lp) return;
+    } finally {
+      if (version===lpVersion) {
+        lpBusy=false;
+        updateLPStatus();
+      }
     }
+    if (salesView.source!=="lp") return;
     renderCRM();
     await loadReports();
   }
@@ -1413,16 +1433,16 @@
       if (action === "detail") salesView.source==="lp" ? lpDetail(id) : detail(id);
       if (action==="reload-lp" || action==="source-lp" || action==="source-pdc") {
         if (!state.lpEnabled) return;
-        if (action==="reload-lp") return await reloadLP();
+        if (action==="reload-lp") return await reloadLP(true);
         const source=action==="source-lp" ? "lp" : "pdc";
         if (source===salesView.source) return;
         salesView.source=source;
         salesOverview.setPeriod(salesView,source==="lp" ? "all" : "month");
         reportTab="salespeople";
-        if (source==="lp") return await reloadLP();
-        lpVersion++;
+
         renderCRM();
         await loadReports();
+        if (source==="lp") await reloadLP();
       }
       if (action === "refresh") await refresh();
       if (action === "new-service") serviceForm();

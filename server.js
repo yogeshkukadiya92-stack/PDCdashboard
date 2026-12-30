@@ -678,7 +678,7 @@ const server = http.createServer(async (req, res) => {
         requirePage(u,"crm");
         if (!process.env.CFL_LP_DATABASE_URL) fail("CFL LP connection is not configured.", 503);
         try {
-          return json(lpReports(await readLP()));
+          return json(await sharedLP(url.searchParams.get("refresh")==="1"));
         } catch {
           fail("CFL LP feed unavailable. Check the read-only connection.", 503);
         }
@@ -1399,3 +1399,15 @@ function convert(lead, sale) {
 server.listen(Number(process.env.PORT || 3000), process.env.HOST || "0.0.0.0", () =>
   console.log(`PDC server ready on port ${server.address().port}`),
 );
+
+// All authorized admins read the same LP feed. Never persist it to disk.
+let lpSnapshot, lpPending;
+function sharedLP(force) {
+  if (lpPending) return lpPending;
+  if (!force && lpSnapshot && Date.now()-lpSnapshot.fetchedAt<60000) return lpSnapshot;
+  lpPending=readLP().then(feed=>{
+    lpSnapshot={...lpReports(feed),fetchedAt:Date.now()};
+    return lpSnapshot;
+  }).finally(()=>{lpPending=null;});
+  return lpPending;
+}

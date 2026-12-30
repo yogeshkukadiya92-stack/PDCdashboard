@@ -17,7 +17,12 @@ try {
    const response=await route.fetch();
    await route.fulfill({response,json:{...await response.json(),lpEnabled:true}});
  });
- await page.route("**/api/cfl-lp",route=>route.fulfill({json:feed}));
+ let reads=0;
+ await page.route("**/api/cfl-lp*",route=>{
+   reads++;
+   if (route.request().url().endsWith("?refresh=1")) return route.abort();
+   return route.fulfill({json:feed});
+ });
  await page.goto(base);
  await page.locator("#loginEmail").fill("qa-admin@example.com");
  await page.locator("#loginPassword").fill("QaTest12345");
@@ -37,6 +42,14 @@ try {
  await page.locator("#view-sales-reports [data-crm=source-pdc]").click();
  await page.locator("#reportTable").waitFor();
  assert.doesNotMatch(await page.locator("#view-sales-reports").innerText(),/Scoped lead|Demo leads/);
+ await page.locator("#view-sales-reports [data-crm=source-lp]").click();
+ await page.locator("#reportTable").getByText("Rep").waitFor();
+ await page.evaluate(()=>window.crmRefresh());
+ assert.equal(reads,1);
+ await page.locator("#view-sales-reports [data-crm=reload-lp]").click();
+ await page.getByText(/Refresh failed/).filter({visible:true}).first().waitFor();
+ assert.equal(reads,2);
+ assert.match(await page.locator("#reportTable").innerText(),/Rep/);
  assert.deepEqual(errors,[]);
  console.log("PASS: LP default CRM, call history, reports and PDC isolation");
 } finally { await browser.close(); }
