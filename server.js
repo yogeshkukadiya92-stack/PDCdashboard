@@ -1,4 +1,9 @@
+import { createMonitoring } from "./monitoring-api.js";
+import { can, effectivePages, pageCatalog, validatePages } from "./access-policy.js";
+import { createMonitorReports } from "./monitor-reports.js";
+import { createReminders } from "./reminder-service.js";
 import { createCalendar } from "./calendar.js";
+import { createMeetings } from "./meeting-api.js";
 import { referenceServices, orderServices } from "./service-catalog.js";
 import { createGrowth } from "./growth.js";
 import { createCallFlowApi } from "./callflow-api.js";
@@ -36,6 +41,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
 CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,action TEXT NOT NULL,record_id TEXT NOT NULL,created_at TEXT NOT NULL);`);
+if (!db.prepare("PRAGMA table_info(users)").all().some(c => c.name === "pages"))
+  db.exec("ALTER TABLE users ADD COLUMN pages TEXT");
 const now = () => new Date().toISOString();
 const publicUser = (u) => ({
   id: u.id,
@@ -44,6 +51,7 @@ const publicUser = (u) => ({
   role: u.role,
   active: !!u.active,
 });
+const loginUser = u => ({ ...publicUser(u), pages: effectivePages(u) });
 const rows = (kind) =>
   db
     .prepare("SELECT data FROM records WHERE kind=?")
@@ -243,16 +251,13 @@ function addUser(input) {
   const name = String(input.name || "").trim();
   if (!/^\S+@\S+\.\S+$/.test(email) || !name || name.length > 120)
     throw new Error("Enter a name and valid email.");
-  if (
-    !["admin", "salesperson", "nutritionist", "teamleader"].includes(input.role)
-  )
-    throw new Error("Choose a valid role.");
+  const pages = validatePages(input.role, input.pages);
   passwordValid(input.password);
   const id = randomUUID();
   db.prepare(
-    "INSERT INTO users(id,name,email,role,password) VALUES(?,?,?,?,?)",
-  ).run(id, name, email, input.role, passwordHash(input.password));
-  return publicUser(db.prepare("SELECT * FROM users WHERE id=?").get(id));
+    "INSERT INTO users(id,name,email,role,password,pages) VALUES(?,?,?,?,?,?)",
+  ).run(id, name, email, input.role, passwordHash(input.password), JSON.stringify(pages));
+  return loginUser(db.prepare("SELECT * FROM users WHERE id=?").get(id));
 }
 if (
   !db.prepare("SELECT id FROM users LIMIT 1").get() &&
@@ -275,6 +280,14 @@ function fail(message, status = 400) {
 function admin(u) {
   if (u.role !== "admin") fail("Admin access required.", 403);
 }
+function requirePage(u, page) {
+  if (!can(u,page)) fail("You do not have access to this page.",403);
+}
+function invalidateSessions(id) {
+  db.prepare("DELETE FROM sessions WHERE user_id=?").run(id);
+  db.prepare("DELETE FROM callflow_sessions WHERE user_id=?").run(id);
+  db.prepare("DELETE FROM records WHERE kind='calendarOAuth' AND json_extract(data,'$.ownerId')=?").run(id);
+}
 function leadAccess(u, id) {
   const lead = record("leads", id);
   if (!lead) fail("Lead not found.", 404);
@@ -294,6 +307,9 @@ function body(req) {
       }
     });
     req.on("end", () => {
+      // A slow request may have been in progress when the admin revoked access.
+      if (req.staffId && userFor(req)?.id !== req.staffId)
+        return reject(Object.assign(new Error("Please log in again."), { status: 401 }));
       try {
         resolve(text ? JSON.parse(text) : {});
       } catch {
@@ -315,17 +331,67 @@ function userFor(req) {
     .prepare("SELECT * FROM sessions WHERE token=? AND expires>?")
     .get(hashToken(token), Date.now());
   if (!session) return null;
-  return db
+  const user = db
     .prepare("SELECT * FROM users WHERE id=? AND active=1")
     .get(session.user_id);
+  return user ? loginUser(user) : null;
 }
 function cookie(req, token, maxAge) {
   const secure =
     req.socket.encrypted || req.headers["x-forwarded-proto"] === "https";
   return `pdc_session=${token}; Path=/; HttpOnly; SameSite=Strict;${secure ? " Secure;" : ""}${maxAge ? ` Max-Age=${maxAge};` : ""}`;
 }
+function teamRoster() {
+  const counts = new Map(db.prepare(`SELECT json_extract(p.data,'$.coachId') AS coach, count(*) AS n
+    FROM monitor_profiles p JOIN records r ON r.kind='clients' AND r.id=p.client GROUP BY coach`)
+    .all().map(r => [r.coach, r.n]));
+  return db.prepare("SELECT id,name,email,role,active,pages FROM users").all().map(member => ({
+    ...loginUser(member),
+    ...(member.role === "coach" ? { assignedCount: counts.get(member.id) || 0 } : {}),
+  }));
+}
+function nutritionistClient(c,u) {
+  if (can(u,"history")) return c;
+  // A schedule can show meeting dates without the private notes and weigh-ins.
+  const {id,name,phone,startDate,endDate,planMonths,serviceName,nutritionist,status,lifecycle,
+    serviceAmount,receivedAmount,paymentMode,meetingDate,followUpDate} = c;
+  return {id,name,phone,startDate,endDate,planMonths,serviceName,nutritionist,status,lifecycle,
+    serviceAmount,receivedAmount,paymentMode,meetingDate,followUpDate,
+    meetings:c.meetings?.map(({id,date,status,time,duration})=>({id,date,status,time,duration}))};
+}
 function snapshot(u) {
-  const allLeads = rows("leads");
+  // Never include sales notes, health observations or other departments in these accounts.
+  if (["manager", "coach", "finance"].includes(u.role)) {
+    const finance = u.role === "finance";
+    const view = {
+      user: loginUser(u), users: [], leads: [], calls: [], sales: [],
+      services: [], nutritionists: [], activities: [], clients: [], audit: [],
+    };
+    if (finance) {
+      const ledger = can(u,"installments");
+      if (ledger || can(u,"payments")) view.clients = rows("clients").map(c => ledger ? financeClient(c) : {
+        id:c.id, name:c.name, serviceAmount:c.serviceAmount, receivedAmount:c.receivedAmount,
+        paymentMode:c.paymentMode, paymentCount:c.payments?.length ?? (c.receivedAmount > 0 ? 1 : 0),
+      });
+      view.purchases = [];
+      view.commissions = [];
+      if (can(u,"purchases")) {
+        const names = new Map(rows("leads").map(l => [l.id, l.name]));
+        view.purchases = rows("sales").map(s => ({
+          name: names.get(s.leadId), confirmedAt: s.confirmedAt, amount: s.amount, received: s.received,
+        }));
+      }
+      if (!can(u,"commission")) return view;
+      const statements = growth.dashboard({ ...u, role: "admin" }, now().slice(0, 7));
+      view.commissions = statements.commissions.map(c => ({
+        name: c.name, salesperson: statements.users.find(person => person.id === c.salespersonId)?.name,
+        received: c.received, earned: c.earned, paid: c.paid, balance: c.balance,
+      }));
+    }
+    return view;
+  }
+  const crm = can(u, "crm");
+  const allLeads = crm ? rows("leads") : [];
   const leads =
     u.role === "admin"
       ? allLeads
@@ -337,18 +403,22 @@ function snapshot(u) {
     u.role === "admin"
       ? rows("sales")
       : rows("sales").filter((s) => ids.has(s.leadId));
+  const salesPage = crm || can(u,"operations") || can(u,"sales-reports");
+  const clientPage = ["overview","clients","history","reminders"].some(page => can(u,page));
+  const team = salesPage ? growth.memberIds(u) : new Set();
   return {
-    user: publicUser(u),
-    users: db
+    user: loginUser(u),
+    ...(u.role === "admin" ? { pageCatalog } : {}),
+    users: u.role === "admin" ? teamRoster() : db
       .prepare("SELECT * FROM users")
       .all()
       .map(publicUser)
-      .filter((x) => u.role === "admin" || growth.memberIds(u).has(x.id)),
+      .filter((x) => team.has(x.id)),
     leads,
     calls: rows("calls").filter((c) => ids.has(c.leadId)),
     sales,
-    services: u.role === "nutritionist" ? [] : orderServices(rows("services")),
-    nutritionists: [
+    services: salesPage ? orderServices(rows("services")) : [],
+    nutritionists: !crm && !clientPage ? [] : [
       ...new Set([
         "Dr Luv Patel",
         "Dt Nilesh Lakhani",
@@ -364,8 +434,8 @@ function snapshot(u) {
     clients:
       u.role === "admin"
         ? rows("clients")
-        : u.role === "nutritionist"
-          ? rows("clients").filter((c) => c.nutritionist === u.name)
+        : u.role === "nutritionist" && clientPage
+          ? rows("clients").filter((c) => monitoring.canSeeClient(u, c)).map(c => nutritionistClient(c,u))
           : [],
     audit:
       u.role === "admin"
@@ -379,10 +449,18 @@ const staticFiles = new Set([
   "index.html",
   "app.js",
   "crm.js",
+  "sales-overview.js",
+  "sales-summary.js",
+  "sales-demo.js",
+  "crm-domain.js",
   "styles.css",
   "crm.css",
   "operations.js",
   "calendar-ui.js",
+  "meetings.js", "meetings.css", "meeting-plan.js", "service-period.js",
+  "monitoring.js", "monitor-metrics.js", "monitoring.css", "monitor-tools.js", "monitor-tools.css",
+  "checkin.html", "checkins.js", "checkins.css", "reminders.js", "pdc-sw.js", "lucide.min.js",
+  "weekly-form.html", "weekly-form.js", "weekly-form.css",
 ]);
 const callflow = createCallFlowApi({
   db,
@@ -428,6 +506,66 @@ const calendar = createCalendar({
   audit,
   leadAccess,
 });
+const reminders = createReminders({ db, fail, body, audit });
+const monitoring = createMonitoring({
+  db, rows, record, put, transaction, audit, fail, body,
+  onAlerts: alerts => reminders.schedule(alerts),
+});
+reminders.start(monitoring);
+const monitorReports = createMonitorReports({ db, monitoring, body, fail, audit });
+const meetings = createMeetings({ rows, record, put, transaction, audit, fail, body, monitoring, calendar });
+
+function updateAssignments(actor, {coachId,changes}) {
+  if (typeof coachId !== "string" || !Array.isArray(changes) || !changes.length || changes.length > 10000)
+    fail("Choose a coach and at least one client.");
+  const coach = db.prepare("SELECT role, pages FROM users WHERE id=? AND active=1 AND role='coach'").get(coachId);
+  if (!can(coach,"monitor")) fail("Choose an active coach with monitoring access.");
+  const seen = new Set();
+  for (const change of changes) {
+    const { clientId, expectedCoachId, assigned } = change || {};
+    if (typeof clientId !== "string" || seen.has(clientId) || typeof assigned !== "boolean" ||
+        typeof expectedCoachId !== "string" || assigned === (expectedCoachId === coachId))
+      fail("Check your client selections.");
+    seen.add(clientId);
+    const client = record("clients", clientId);
+    if (!client) fail("This client no longer exists. Refresh and try again.",409);
+    monitoring.assignCoach(client, expectedCoachId, assigned ? coachId : "", actor);
+    audit(actor, assigned ? "coach_assigned" : "coach_unassigned",clientId);
+  }
+  return {updated:seen.size};
+}
+
+function financeClient(c) {
+  const { id, name, startDate, endDate, planMonths, serviceAmount, receivedAmount, payments, paymentMode, revision } = c;
+  return { id, name, startDate, endDate, planMonths, serviceAmount, receivedAmount, payments, paymentMode, revision };
+}
+
+function recordInstallment(u, b) {
+  const c = record("clients", String(b.clientId));
+  if (!c) fail("Client not found.", 404);
+  if ((c.revision || 0) !== b.revision) fail("Client changed. Refresh and retry.", 409);
+  if (!validDate(b.date) || !["Online", "Cash", "Card", "UPI"].includes(b.mode))
+    fail("Choose a date and payment mode.");
+  const amount = Number(b.amount);
+  const received = Number(c.receivedAmount || 0);
+  if (!Number.isFinite(amount) || amount <= 0 || !Number.isInteger(amount) ||
+      amount + received > Number(c.serviceAmount || 0)) fail("Check the payment amount.");
+  if (!Array.isArray(c.payments)) {
+    c.payments = received ? [{ id: randomUUID(), date: c.startDate, mode: c.paymentMode,
+      amount: received, note: "Opening received amount" }] : [];
+  }
+  c.payments.push({ id: randomUUID(), date: b.date, mode: b.mode, amount, note: String(b.note || "").slice(0, 1000) });
+  c.receivedAmount = received + amount;
+  c.revision = (c.revision || 0) + 1;
+  transaction(() => {
+    put("clients", c);
+    const sale = rows("sales").find(s => s.clientId === c.id);
+    if (sale) put("sales", { ...sale, received: c.receivedAmount });
+    audit(u, "installment_recorded", c.id);
+  });
+  return financeClient(c);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   const p = url.pathname;
@@ -471,7 +609,8 @@ const server = http.createServer(async (req, res) => {
           !u ||
           typeof input.password !== "string" ||
           input.password.length > 200 ||
-          !verify(input.password, u.password)
+          !verify(input.password, u.password) ||
+          (input.role !== undefined && input.role !== u.role)
         ) {
           loginAttempts.set(key, {
             count: attempt.until > Date.now() ? attempt.count + 1 : 1,
@@ -492,12 +631,21 @@ const server = http.createServer(async (req, res) => {
           "Set-Cookie",
           cookie(req, token, input.remember ? age : 0),
         );
-        return json({ user: publicUser(u) });
+        return json({ user: loginUser(u) });
       }
       const u = userFor(req);
+      if (u && !req.headers.authorization) req.staffId = u.id;
+      if (p === "/api/monitor/export" || p === "/api/monitor/ask") {
+        if (!u || req.headers.authorization) fail("Staff login required.", 401);
+        return await monitorReports(req, url, u, json, res);
+      }
+      if (p.startsWith("/api/reminders/")) return await reminders.route(req, url, u, json);
+      if (p === "/api/monitor" || p.startsWith("/api/monitor/")) {
+        if (await monitoring.route(req, url, u, json, res)) return;
+        if (!res.headersSent) fail("Monitoring endpoint not found.", 404);
+        return;
+      }
       if (!u) fail("Please log in.", 401);
-      if (await calendar.route(req, url, u, json, res)) return;
-      if (await growth.route(req, url, u, json)) return;
       if (p === "/api/auth/logout" && req.method === "POST") {
         db.prepare("DELETE FROM sessions WHERE token=?").run(
           hashToken(
@@ -513,18 +661,40 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === "/api/auth/password" && req.method === "POST") {
         const b = await body(req);
-        if (!verify(String(b.currentPassword || ""), u.password))
+        const credentials = db.prepare("SELECT password FROM users WHERE id=?").get(u.id);
+        if (!verify(String(b.currentPassword || ""), credentials.password))
           fail("Current password is incorrect.");
         passwordValid(b.password);
         db.prepare("UPDATE users SET password=? WHERE id=?").run(
           passwordHash(b.password),
           u.id,
         );
-        db.prepare("DELETE FROM sessions WHERE user_id=?").run(u.id);
+        invalidateSessions(u.id);
         audit(u, "password_changed", u.id);
         return json({ ok: true });
       }
       if (p === "/api/state" && req.method === "GET") return json(snapshot(u));
+      if (p === "/api/finance/installment" && req.method === "POST") {
+        if (u.role !== "finance") fail("Finance account required.", 403);
+        requirePage(u,"installments");
+        return json(recordInstallment(u, await body(req)));
+      }
+      if (await calendar.route(req, url, u, json, res)) return;
+      if (p === "/api/meetings" || p.startsWith("/api/meetings/"))
+        return await meetings.route(req, url, u, json);
+      if (["coach", "manager", "finance"].includes(u.role)) fail("Access denied.", 403);
+      if (await growth.route(req, url, u, json)) return;
+      if (p === "/api/coach-assignments") {
+        admin(u);
+        if (req.method === "GET") return json(db.prepare(`SELECT r.id,
+          json_extract(r.data,'$.name') AS name, json_extract(r.data,'$.status') AS status,
+          json_extract(r.data,'$.phone') AS phone, COALESCE(json_extract(p.data,'$.coachId'),'') AS coachId
+          FROM records r LEFT JOIN monitor_profiles p ON p.client=r.id
+          WHERE r.kind='clients' ORDER BY name COLLATE NOCASE, r.id`).all());
+        if (req.method !== "POST") fail("Use GET or POST.",405);
+        const input = await body(req);
+        return json(transaction(()=>updateAssignments(u,input)));
+      }
       if (p === "/api/users" && req.method === "POST") {
         admin(u);
         const b = await body(req);
@@ -552,6 +722,14 @@ const server = http.createServer(async (req, res) => {
           .prepare("SELECT * FROM users WHERE id=?")
           .get(userMatch[1]);
         if (!target) fail("User not found.", 404);
+        const editingAccess = b.role !== undefined || b.pages !== undefined;
+        const role = b.role === undefined ? target.role : b.role;
+        if (editingAccess && target.role === "admin") fail("Admin access is fixed.",403);
+        if (editingAccess && b.pages === undefined && role === target.role) fail("Select pages to save.");
+        const pages = editingAccess ? validatePages(role,b.pages) : null;
+        if (role === "nutritionist" && role !== target.role &&
+            db.prepare("SELECT 1 FROM users WHERE role='nutritionist' AND lower(name)=lower(?)").get(target.name))
+          fail("A nutritionist account with this name already exists.",409);
         if (b.password) passwordValid(b.password);
         if (b.active === false && target.id === u.id)
           fail("You cannot disable your own account.");
@@ -561,18 +739,20 @@ const server = http.createServer(async (req, res) => {
               passwordHash(b.password),
               target.id,
             );
-            db.prepare("DELETE FROM sessions WHERE user_id=?").run(target.id);
           }
           if (typeof b.active === "boolean") {
             db.prepare("UPDATE users SET active=? WHERE id=?").run(
               b.active ? 1 : 0,
               target.id,
             );
-            db.prepare("DELETE FROM sessions WHERE user_id=?").run(target.id);
           }
+          if (editingAccess) db.prepare("UPDATE users SET role=?, pages=? WHERE id=?")
+            .run(role,JSON.stringify(pages),target.id);
+          if (editingAccess || b.password || typeof b.active === "boolean") invalidateSessions(target.id);
+          if (editingAccess || b.active === false) db.prepare("DELETE FROM push_devices WHERE owner=?").run(target.id);
           audit(
             u,
-            b.password ? "user_password_reset" : "user_access_changed",
+            editingAccess ? "user_permissions_changed" : b.password ? "user_password_reset" : "user_access_changed",
             target.id,
           );
         });
@@ -634,8 +814,7 @@ const server = http.createServer(async (req, res) => {
         ["/api/reports", "/api/analytics"].includes(p) &&
         req.method === "GET"
       ) {
-        if (u.role === "nutritionist")
-          fail("Sales report access required.", 403);
+        requirePage(u,"sales-reports");
         const users = db.prepare("SELECT * FROM users").all().map(publicUser);
         const filters = {
           from: url.searchParams.get("from") || "",
@@ -684,14 +863,19 @@ const server = http.createServer(async (req, res) => {
               .map((l) => l.id),
           );
           report.effort = report.effort.filter((l) => assigned.has(l.id));
-          report.calls = report.calls.map((c) =>
-            assigned.has(c.leadId)
-              ? c
-              : { ...c, leadName: "Reassigned lead", notes: "", leadId: "" },
-          );
+          const details = can(u,"crm");
+          if (!details) report.effort = report.effort.map(({phone,lastNote,...summary}) => summary);
+          report.calls = report.calls.map(c => {
+            const own = assigned.has(c.leadId);
+            if (own && details) return c;
+            const {createdAt,actorName,serviceName,outcome,stage,durationSeconds} = c;
+            return {createdAt,actorName,serviceName,outcome,stage,durationSeconds,
+              leadName:own ? c.leadName : "Reassigned lead", notes:"",leadId:""};
+          });
         }
         return json(report);
       }
+      if (p === "/api/leads" || p.startsWith("/api/leads/")) requirePage(u,"crm");
       if (p === "/api/leads/import" && req.method === "POST") {
         admin(u);
         const b = await body(req);
@@ -1027,7 +1211,25 @@ const server = http.createServer(async (req, res) => {
                 ))
             )
               fail("Invalid payment amounts.");
-            put("clients", { ...c, revision: (existing?.revision || 0) + 1 });
+            if (existing && ["Paused","Stopped"].includes(existing.status)) {
+              // Client records also carry the payment ledger. Allow ledger edits without
+              // accepting changes to coaching work while the service is frozen.
+              const oldMeetings = existing.meetings || [];
+              if (c.meetings != null && (!Array.isArray(c.meetings) || c.meetings.some((meeting,i) => {
+                if (!meeting || typeof meeting !== "object") return true;
+                const prior = oldMeetings[i];
+                return (prior && meeting.date !== prior.date) ||
+                  (meeting.status || "Pending") !== (prior?.status || "Pending") ||
+                  ["notes","weight","goal"].some(k => String(meeting[k] ?? "") !== String(prior?.[k] ?? ""));
+              }))) fail("Resume service before updating meetings.", 409);
+              c.meetings = existing.meetings;
+              c.meetingDate = existing.meetingDate;
+              c.followUpDate = existing.followUpDate;
+            }
+            meetings.protectBookings(existing,c);
+            put("clients", monitoring.reconcileClient(
+              { ...c, revision: (existing?.revision || 0) + 1 }, existing, u,
+            ));
             const sale = rows("sales").find((s) => s.clientId === c.id);
             if (sale) {
               sale.received = Number(c.receivedAmount);
@@ -1037,6 +1239,7 @@ const server = http.createServer(async (req, res) => {
           }
           for (const item of b.deleted) {
             const existing = record("clients", item.id);
+            meetings.protectBookings(existing,null);
             if (existing && (existing.revision || 0) !== (item.revision || 0))
               fail("Client was changed by another user. Refresh first.", 409);
             if (rows("sales").some((s) => s.clientId === item.id))
@@ -1071,7 +1274,8 @@ const server = http.createServer(async (req, res) => {
               (c.phone != null && typeof c.phone !== "string")
             )
               fail("Invalid client backup.");
-            put("clients", c);
+            meetings.protectBookings(null,c);
+            put("clients", monitoring.reconcileClient(c, null, u));
           }
           audit(u, "clients_migrated", "clients");
         });
@@ -1107,7 +1311,7 @@ const server = http.createServer(async (req, res) => {
     const file = p === "/" ? "index.html" : p.slice(1);
     if (!staticFiles.has(file) && !/^assets\/[a-zA-Z0-9_.-]+$/.test(file))
       fail("Not found.", 404);
-    const target = path.join(root, file);
+    const target = path.join(root, file === "lucide.min.js" ? "node_modules/lucide/dist/umd/lucide.min.js" : file);
     if (!existsSync(target)) fail("Not found.", 404);
     const types = {
       ".html": "text/html",
@@ -1120,7 +1324,12 @@ const server = http.createServer(async (req, res) => {
       "Content-Type": types[path.extname(file)] || "application/octet-stream",
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
-      "Referrer-Policy": "same-origin",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      ...(["checkin.html","weekly-form.html"].includes(file) ? {
+        "Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "Cache-Control": "no-store",
+      } : {}),
     });
     res.end(req.method === "HEAD" ? "" : readFileSync(target));
   } catch (e) {
@@ -1177,6 +1386,6 @@ function convert(lead, sale) {
     serviceName: sale.serviceName,
   });
 }
-server.listen(Number(process.env.PORT || 3000), "0.0.0.0", () =>
+server.listen(Number(process.env.PORT || 3000), process.env.HOST || "0.0.0.0", () =>
   console.log(`PDC server ready on port ${server.address().port}`),
 );

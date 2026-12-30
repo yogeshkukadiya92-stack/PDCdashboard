@@ -1,4 +1,12 @@
-# Sales dashboard — કામ કરવાની રીત
+# PDC ડૅશબોર્ડ વાપરવાની રીત
+
+લૉગિન પછી **Home** પરથી વિભાગ પસંદ કરો. બીજા વિભાગમાં જવા માટે મેનુમાં **Home** દબાવો.
+
+- **Operations**માં ક્લાયન્ટ, મીટિંગ, હિસ્ટ્રી, રિમાઇન્ડર અને ટીમનું કામ કરો. કૅલેન્ડર, ડિલિવરી અને રિન્યૂઅલ માટે અંદરના મેનુમાં **Operations** પસંદ કરો.
+- **Sales & CRM**માં લીડ, કૉલ, ફૉલો-અપ, સેલ્સ રિપોર્ટ અને સર્વિસ જુઓ.
+- **Payment & Finance**માં PDC ક્લાયન્ટની બાકી રકમ અને હપ્તા જુઓ. **Purchases**માં ખરીદીની પુષ્ટિ કરો અને **Commission**માં કમિશન જુઓ.
+
+એડમિનને ત્રણેય વિકલ્પ દેખાય છે. સેલ્સપર્સન અને ટીમ લીડરને Operations અને Sales & CRM દેખાય છે. ન્યુટ્રિશનિસ્ટને ફક્ત Operationsમાં તેમને સોંપેલા ક્લાયન્ટની માહિતી મળે છે.
 
 ## 1. Services અને Team તૈયાર કરો
 
@@ -31,7 +39,7 @@ Callનો સમય અને logged-in user આપમેળે નોંધા
 
 CRMમાં **Purchases awaiting admin approval**માંથી purchase તપાસો. Payment સાચું હોય તો **Confirm purchase** કરો. ખોટી entry હોય તો reason સાથે **Cancel pending purchase** કરો અને સાચી entry ફરી નોંધો.
 
-General service માટે confirmed lead ખોલીને **Record payment**થી આગળની collection નોંધો. PDC માટે હાલની **History → Payment Installments** અથવા **Payments** workflow વાપરો. Confirmed leadનો audit trail જળવાય છે.
+General service માટે **Payment & Finance → Purchases**માં confirmed purchase ખોલીને **Record payment**થી આગળની collection નોંધો. PDC માટે **Payments**માં ક્લાયન્ટની સામે **Installments** દબાવો. **Operations → History**માં પણ આ જ હપ્તા દેખાશે.
 
 ## 5. Admin reports
 
@@ -47,7 +55,7 @@ General service માટે confirmed lead ખોલીને **Record payment*
 
 **Export current table**થી પસંદ કરેલો report CSVમાં મળશે. એક વ્યક્તિ બે services ખરીદે તો **2 confirmed purchases અને 1 unique confirmed person** ગણાય છે. Date filters IST પ્રમાણે છે. Collection amounts selected purchasesની હાલની સ્થિતિ બતાવે છે; તે દિવસના cash-flow report નથી. Missing durationને talk timeમાં ગણવામાં આવતું નથી.
 
-**Overview → Sales operations**માં open leads, આજના calls, confirmed purchases, pending approvals અને unassigned leadsનું summary દેખાય છે.
+**Sales & CRM → CRM**માં open leads, આજના calls, confirmed purchases, pending approvals અને unassigned leadsનું summary દેખાય છે.
 
 ## Data અને live website
 

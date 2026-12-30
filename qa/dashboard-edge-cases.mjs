@@ -1,5 +1,6 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
+import { expectHome, openWorkspace } from './workspaces.mjs';
 const base = process.env.QA_BASE_URL;
 if (!base) throw new Error('Run using the isolated browser runner.');
 const browser = await chromium.launch({headless:true,channel:process.env.PDC_BROWSER_CHANNEL || 'chrome'});
@@ -12,6 +13,8 @@ try {
  await page.locator('#loginPassword').fill('QaTest12345');
  await page.locator('#loginForm button[type=submit]').click();
  await page.locator('body.is-authenticated').waitFor();
+ await expectHome(page);
+ await openWorkspace(page, 'operations');
  await page.evaluate(async()=>{
   const today=toDateValue(new Date());
   const fixtures=[
@@ -60,7 +63,12 @@ try {
    return document.querySelector('#dueSoonCount').textContent;
   } finally {clients=original;render();}
  }),'1','Due Soon includes each client once within the next 7 days');
- await page.locator('.nutritionist-client-card').filter({hasText:'Audit No Phone'}).getByRole('button',{name:'WhatsApp',exact:true}).click();
+ const missingPhone=page.locator('.nutritionist-client-card').filter({hasText:'Audit No Phone'});
+ await missingPhone.getByText(/^No phone · /).waitFor();
+ assert.equal(await missingPhone.getByRole('button',{name:'WhatsApp',exact:true}).count(),0);
+ await page.locator('.nutritionist-client-card').filter({hasText:'Audit Family A'}).getByRole('button',{name:'WhatsApp',exact:true}).waitFor();
+ // Still guard stale records if the number is removed between rendering and opening.
+ await page.evaluate(()=>sendNutritionistWhatsApp("audit-no-phone"));
  await page.getByText('Add a mobile number to this client before opening WhatsApp.',{exact:true}).waitFor();
  // A partial/stale Sheet response must preserve other records, including a shared family phone.
  const sheet=await page.evaluate(async()=>{
@@ -70,6 +78,8 @@ try {
  });
  await page.route('https://script.google.com/**',route=>route.fulfill({json:{clients:[sheet]}}));
  await page.evaluate(()=>localStorage.setItem('pdc-dashboard-sheet-web-app-url','https://script.google.com/macros/s/qa/exec'));
+ assert.equal(await page.locator('#loadSheetButton').isHidden(),true);
+ await page.locator('#syncTitle').click();
  await page.locator('#loadSheetButton').click();
  await page.getByText(/Loaded .* clients from Google Sheet/).waitFor();
  const state=await page.evaluate(()=>api('/api/state'));
@@ -109,15 +119,26 @@ try {
  assert.equal(saved.clients.filter(c=>c.name==='Audit Single Submit').length,1);
  const createdRow=page.locator('#clientTable tr').filter({hasText:'Audit Single Submit'});
  await createdRow.getByRole('button',{name:'Edit client',exact:true}).click();
+ await createdRow.getByRole('button',{name:'More actions',exact:true}).click();
  page.once('dialog',dialog=>dialog.accept());
  await createdRow.getByRole('button',{name:'Delete client',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('#clientId').value==='');
  await page.reload();
+ await page.locator('#view-clients.active').waitFor();
  assert.equal(await page.locator('#clientTable tr').filter({hasText:'Audit Single Submit'}).count(),0);
  await page.locator('#searchInput').fill('No such client audit');
- await page.getByText('No clients found. Add your first PDC client from the entry form.',{exact:true}).waitFor();
+ await page.getByText('No clients match your search or filters.',{exact:true}).waitFor();
  await page.locator('#searchInput').fill('');
  assert.ok(await page.locator('#clientTable tr').count()>1);
+ // Switching clients from the ledger must open the selected account, even after visiting another.
+ await openWorkspace(page, 'finance');
+ for (const client of ['audit-family-b', 'audit-no-phone']) {
+  await page.locator(`#ledgerList [data-action="installments"][data-id="${client}"]`).click();
+  await page.locator('#view-installments.active #paymentAmount').waitFor();
+  assert.equal(await page.locator('#detailClientSelect').inputValue(), client);
+  await page.goBack();
+  await page.locator('#view-payments.active').waitFor();
+ }
  assert.deepEqual(errors,[]);
  console.log('PASS: no-phone client edit, reminder alerts/completed exclusion, missing-phone WhatsApp, partial Sheet/shared phones/revisions, debt totals, sync failure, duplicate submit, delete persistence/form reset and empty search recovery.');
 } finally {await browser.close();}

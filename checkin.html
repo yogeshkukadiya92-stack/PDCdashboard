@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="robots" content="noindex,nofollow,noarchive" />
+    <title>My check-in · PDC</title>
+    <link rel="stylesheet" href="./checkins.css?v=1" />
+    <script defer src="./reminders.js"></script>
+    <script defer src="./checkins.js?v=1"></script>
+  </head>
+  <body class="ci-portal">
+    <header class="ci-brand">
+      <div><b>PDC</b> Personal Diet Counselling</div>
+    </header>
+    <main id="checkinPortal" class="ci" aria-label="My check-in">
+      <p class="ci-message" role="status">Opening your check-in…</p>
+      <noscript>Turn on JavaScript to open your private check-in link.</noscript>
+    </main>
+  </body>
+</html>

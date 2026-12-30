@@ -1,5 +1,6 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { phoneKey, istDay, salesReport } from "./crm-domain.js";
+import { can } from "./access-policy.js";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
@@ -171,6 +172,7 @@ export function createCallFlowApi({
         .get(session.user_id);
     if (
       !u ||
+      !can(u, "crm") ||
       u.password !== session.password_hash ||
       session.refresh_expires <= Date.now()
     )
@@ -502,6 +504,7 @@ export function createCallFlowApi({
         .get(email);
       if (
         !u ||
+        !can(u, "crm") ||
         typeof b.password !== "string" ||
         b.password.length > 200 ||
         !verify(b.password, u.password)
@@ -547,6 +550,10 @@ export function createCallFlowApi({
       json(tokens);
       return true;
     }
+    // Authenticate again after reading an upload, before applying a batch.
+    const upload = req.method === "POST" && ["sync/batch", "availability"].includes(route);
+    if (upload) access(req);
+    const input = upload ? await body(req) : null;
     const { user: u, session } = access(req);
     const device = record("callflow_devices", session.device_id);
     if (route === "auth/logout" && req.method === "POST") {
@@ -578,7 +585,7 @@ export function createCallFlowApi({
       return true;
     }
     if (route === "sync/batch" && req.method === "POST") {
-      const b = await body(req);
+      const b = input;
       if (
         b.deviceId !== session.device_id ||
         !Array.isArray(b.events) ||
@@ -784,7 +791,7 @@ export function createCallFlowApi({
     }
     if (route === "availability" && ["GET", "POST"].includes(req.method)) {
       if (req.method === "POST") {
-        const b = await body(req);
+        const b = input;
         if (typeof b.acceptingLeads !== "boolean") fail("Choose availability.");
         put("callflow_devices", {
           ...device,
@@ -812,6 +819,7 @@ export function createCallFlowApi({
       return true;
     }
     if (route === "performance/today" && req.method === "GET") {
+      if (!can(u, "sales-reports")) fail("Sales reports access required.", 403);
       const day = istDay(new Date());
       const r = salesReport([u], rows("leads"), rows("calls"), rows("sales"), {
         from: day,

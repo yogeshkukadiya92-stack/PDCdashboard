@@ -1,0 +1,38 @@
+body[data-role="finance"] [data-action="payment-delete"] {display:none}
+body[data-role="finance"] #view-installments .detail-summary {grid-template-columns: repeat(2,minmax(0,1fr))}
+#askPdcDialog {
+  width:min(620px,94vw);
+  max-height:90dvh;
+  padding:0;
+  border:1px solid #d6e6df;
+  border-radius:12px;
+  font:14px/1.5 system-ui,sans-serif;
+  color:var(--ink);
+  box-shadow:0 20px 80px #092c2740;
+}
+#askPdcDialog::backdrop {background:#08272078}
+#askPdcDialog form {display:grid;gap:10px;padding:clamp(12px,3vw,18px);grid-template-columns:minmax(0,1fr)}
+#askPdcDialog :is(header,.ask-actions,.ask-row) {display:flex;align-items:center;justify-content:space-between;gap:8px}
+#askPdcDialog :is(h2,h3,p) {margin:0}
+#askPdcDialog :is(p,small,span) {color:#516961}
+#askPdcDialog header h2 {font-size:20px}
+#askPdcDialog label {display:grid;gap:3px;font-size:13px;font-weight:650}
+#askPdcDialog :is(input,select) {max-width:100%;width:100%;min-width:0;background:#fafcfb;color:var(--ink);font-weight:400;font-size:14px;min-height:36px;padding:6px 9px}
+#askPdcDialog button {line-height:1.35;font-size:13px;min-height:34px;box-shadow:none}
+#askPdcDialog summary {font-weight:600;font-size:13px;color:#11614e;cursor:pointer}
+#askPdcDialog details[open] summary {margin-bottom:6px}
+#askPdcDialog .ask-examples {display:flex;gap:6px;flex-wrap:wrap}
+#askPdcDialog .ask-examples button {border:1px solid #cce0d9;color:#11614e;background:#f3faf7;padding:5px 8px;border-radius:7px}
+#askPdcDialog .ask-examples button:hover {background:#daf4eb}
+#askResult {overflow-wrap:anywhere;outline-offset:5px;scroll-margin:15px}
+#askResult:empty {display:none}
+#askResult h3 {font-size:17px}
+#askResult p {margin-block:4px}
+#askResult .ask-row {border-top:1px solid #dfebe5;padding:6px 0}
+#askResult .ask-row button {border:0;padding:0;color:#086450;font-weight:700;background:none;text-align:left;text-decoration:underline}
+#askResult .ask-row span {font-size:13px;text-align:right}
+@media(max-width:500px){
+  #askPdcDialog :is(input,select) {font-size:16px}
+  #askResult .ask-row {align-items:flex-start;flex-direction:column;gap:1px}
+  #askResult .ask-row span {text-align:left}
+}
