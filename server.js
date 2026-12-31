@@ -927,11 +927,31 @@ const server = http.createServer(async (req, res) => {
         return json(value, 201);
       }
       const serviceMatch = p.match(/^\/api\/services\/([^/]+)$/);
+      if (serviceMatch && req.method === "DELETE") {
+        admin(u);
+        const { expectedUpdatedAt } = await body(req);
+        const id = serviceMatch[1];
+        transaction(() => {
+          const existing = record("services", id);
+          if (!existing) fail("Service not found.", 404);
+          if (id === "pdc") fail("The default PDC service can be archived from Edit.", 409);
+          if (expectedUpdatedAt !== existing.updatedAt)
+            fail("Service changed. Refresh and try again.", 409);
+          const inUse = ["leads", "calls", "sales", "activities", "clients", "deliveries", "targets"]
+            .some(kind => rows(kind).some(item => item.serviceId === id)) ||
+            rows("profiles").some(profile => profile.serviceIds?.includes(id)) ||
+            record("commissionRules", id);
+          if (inUse) fail("This service is linked to existing records or settings. Archive it from Edit.", 409);
+          db.prepare("DELETE FROM records WHERE kind='services' AND id=?").run(id);
+          audit(u, "service_deleted", id);
+        });
+        return json({ ok: true });
+      }
       if (serviceMatch && req.method === "PATCH") {
         admin(u);
+        const b = await body(req);
         const existing = record("services", serviceMatch[1]);
         if (!existing) fail("Service not found.", 404);
-        const b = await body(req);
         if (b.expectedUpdatedAt !== existing.updatedAt)
           fail("Service changed. Refresh and try again.", 409);
         const input = validateService({ ...existing, ...b });

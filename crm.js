@@ -324,6 +324,7 @@
         calls.map(c=>[when(c.createdAt),e(c.actorName),e(c.notes || c.outcome),duration(c.durationSeconds)]))}`;
     d.showModal();
   }
+  const leadsPerPage = 50;
   function renderCRM() {
     const el = document.querySelector("#view-crm");
     if (salesView.user !== state.user.id) {
@@ -350,6 +351,7 @@
       service: document.querySelector("#crmService")?.value || "",
     };
     const isAdmin = currentUser.role === "admin";
+    const stageOptions = data.lp ? [...new Set(data.leads.map(l => l.stage))].sort() : stages;
     const openLeads = data.leads.filter((l) => !closed(l));
     const unassigned = openLeads.filter((l) => !l.assignedTo).length;
     const summary = data.lp ? `<small>${data.leads.length} LP leads · ${data.calls.length} calls</small>` : data.leads.length ? `<small>${data.leads.length} total · ${openLeads.length} open · ${data.leads.filter(due).length} overdue${isAdmin ? ` · ${unassigned} unassigned · ${data.sales.filter(s => !s.confirmedAt).length} awaiting approval` : ""}</small>` : "";
@@ -365,9 +367,9 @@
         ? `<label>Salesperson<select id="crmOwner"><option value="">All</option>${options(
             data.users.filter((u) => u.role === "salesperson"),
             old.owner,
-          )}<option value="unassigned" ${old.owner === "unassigned" ? "selected" : ""}>Unassigned</option></select></label>`
+          )}${data.lp ? "" : options([{id:"unassigned",name:"Unassigned"}], old.owner)}</select></label>`
         : ""
-    }<label>${data.lp ? "Workshop" : "Service"}<select id="crmService"><option value="">${data.lp ? "All workshops" : "All services"}</option>${options(data.services, old.service)}</select></label><label>Stage<select id="crmStage"><option value="">All</option>${options(stages, old.stage)}</select></label><label>Follow-up<select id="crmFollow">${options(
+    }<label>${data.lp ? "Workshop" : "Service"}<select id="crmService"><option value="">${data.lp ? "All workshops" : "All services"}</option>${options(data.services, old.service)}</select></label><label>Stage<select id="crmStage"><option value="">All</option>${options(stageOptions, old.stage)}</select></label><label>Follow-up<select id="crmFollow">${options(
       [
         { id: "", name: "All" },
         { id: "due", name: "Today & overdue" },
@@ -376,7 +378,12 @@
         { id: "upcoming", name: "Upcoming" },
       ],
       old.follow,
-    )}</select></label></div><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Lead</th><th>Salesperson</th><th>Stage</th><th>Next follow-up (IST)</th><th>Actions</th></tr></thead><tbody id="crmLeadRows"></tbody></table></div></section>
+    )}</select></label></div><div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>Lead</th><th>Salesperson</th><th>Stage</th><th>Next follow-up (IST)</th><th>Actions</th></tr></thead><tbody id="crmLeadRows"></tbody></table></div>
+    <div class="crm-row-actions crm-lead-pagination">
+      <span id="crmPageCount" role="status"></span>
+      <button type="button" class="ghost-button" id="crmPrevPage" hidden>Previous</button>
+      <button type="button" class="ghost-button" id="crmNextPage" hidden>Next</button>
+    </div></section>
     ${data.lp ? "" : pending}${!isAdmin && data.sales.some(s => s.confirmedAt) ? confirmed : ""}`;
     ["crmSearch", "crmOwner", "crmStage", "crmFollow", "crmService"].forEach(
       (id) =>
@@ -387,6 +394,14 @@
             filterLeads,
           ),
     );
+    for (const [id, step] of [["crmPrevPage", -1], ["crmNextPage", 1]]) {
+      el.querySelector("#" + id).onclick = () => {
+        filterLeads(leadPage + step);
+        const title = el.querySelector("#salesLeadsTitle");
+        title.focus({preventScroll:true});
+        title.scrollIntoView({block:"start",behavior:"instant"});
+      };
+    }
     el.querySelector("#salesReturn").onclick = () => {
       const target = el.querySelector("#salesOverview [aria-pressed=true]") || el.querySelector("#leadStatusTitle");
       target.focus({preventScroll:true});
@@ -434,13 +449,15 @@
       panel.scrollIntoView({block:"start",behavior:"instant"});
     }
   }
-  function filterLeads() {
-    const q = (document.querySelector("#crmSearch")?.value || "").toLowerCase(),
+  let leadPage = 0;
+  function filterLeads(page = 0) {
+    const q = (document.querySelector("#crmSearch")?.value || "").trim().toLowerCase(),
       person = document.querySelector("#crmOwner")?.value || "",
       service = document.querySelector("#crmService").value,
       stage = document.querySelector("#crmStage").value,
       follow = document.querySelector("#crmFollow")?.value;
     const data = salesDataset();
+    const todayIST = follow ? today() : "";
     // Activity can include older leads. Clear returns to just this month's new leads.
     const visibleIds = selectedLeadIds || monthLeadIds;
     const filtered = data.leads.filter(
@@ -459,21 +476,35 @@
           (l.followUpAt &&
             !closed(l) &&
             (follow === "due"
-              ? day(l.followUpAt) === today() || due(l)
+              ? day(l.followUpAt) === todayIST || due(l)
               : follow === "today"
-              ? day(l.followUpAt) === today()
+              ? day(l.followUpAt) === todayIST
               : follow === "overdue"
                 ? due(l)
-                : new Date(l.followUpAt) > new Date()))),
+                : day(l.followUpAt) > todayIST))),
     );
     if (follow) filtered.sort((a, b) => a.followUpAt.localeCompare(b.followUpAt));
     const count = document.querySelector("#salesResultCount");
-    if (count) count.textContent = filtered.length + (filtered.length === 1 ? " lead" : " leads");
+    const resultCount = filtered.length + (filtered.length === 1 ? " lead" : " leads");
+    if (count) count.textContent = resultCount;
+    const pageCount = document.querySelector("#crmPageCount");
+    leadPage = typeof page === "number" ? page : 0;
+    const start = leadPage * leadsPerPage;
+    const end = Math.min(start + leadsPerPage, filtered.length);
+    const paginated = filtered.length > leadsPerPage;
+    pageCount.hidden = Boolean(count) && !paginated;
+    pageCount.textContent = paginated ? `${start + 1}–${end} of ${filtered.length} leads`
+      : resultCount;
+    const previous = document.querySelector("#crmPrevPage");
+    const next = document.querySelector("#crmNextPage");
+    previous.hidden = next.hidden = !paginated;
+    previous.disabled = start === 0;
+    next.disabled = end === filtered.length;
     const empty = selectedLeadIds?.size === 0 ? "No leads contributed to this figure."
       : !selectedLeadIds && monthLeadIds?.size === 0 ? "No leads were created this month. Choose another month."
       : data.leads.length ? "Adjust your filters to see more leads." : "Add your first lead to start tracking calls.";
     document.querySelector("#crmLeadRows").innerHTML =
-      filtered.map(leadRow).join("") ||
+      filtered.slice(start, end).map(leadRow).join("") ||
       `<tr><td colspan="5" class="crm-empty"><strong>${data.leads.length ? "No matching leads." : "No leads yet."}</strong><p>${empty}</p></td></tr>`;
   }
   function leadForm(id) {
@@ -652,7 +683,7 @@
         <label class="sales-month-field">Monthly ${salesOverview.monthInput("reportMonth",month)}</label></div>
       <div class="crm-filters"><label>From<input id="reportFrom" type="date" value="${e(from)}"></label><label>To<input id="reportTo" type="date" value="${e(to)}"></label>${
         currentUser.role === "admin"
-          ? `<label>Salesperson<select id="reportOwner"><option value="">All salespeople and admin activity</option>${options(
+          ? `<label>Salesperson<select id="reportOwner"><option value="">All activity</option>${options(
               data.users.filter((u) => u.role === "salesperson"),
               person,
             )}</select></label>`
@@ -916,9 +947,25 @@
           e(s.months),
           e(s.deliveryOwner || "—"),
           s.active ? "Active" : "Archived",
-          button("edit-service", "Edit", s.id),
+          `<div class="crm-row-actions">${button("edit-service", "Edit", s.id)}${s.id === "pdc" ? "" : button("delete-service", "Delete", s.id, "ghost-button crm-overdue")}</div>`,
         ]),
-      )}<details class="crm-help"><summary>Service types and archiving</summary><p>PDC counselling purchases create a client and a monthly meeting schedule. CRM tracks general services, delivery leaders and payments. Archived services stay in reports and stop accepting new leads.</p></details></section>`;
+      )}<details class="crm-help"><summary>Service types and archiving</summary><p>PDC counselling purchases create a client and a monthly meeting schedule. CRM tracks general services, delivery leaders and payments. Archived services stay in reports and stop accepting new leads. Delete permanently removes an unused service. Use Edit to archive a linked service or the default PDC service.</p></details></section>`;
+  }
+  function deleteService(id) {
+    const service = state.services.find(s => s.id === id);
+    if (!service) return;
+    modal(
+      "Delete service",
+      `<p>Permanently delete <strong>${e(service.name)}</strong>?</p><p>Services linked to records or settings can be archived from Edit.</p>`,
+      "Delete service",
+      async () => {
+        await api(`/api/services/${id}`, {
+          method: "DELETE",
+          body: JSON.stringify({ expectedUpdatedAt: service.updatedAt }),
+        });
+        showToast("Service deleted.");
+      },
+    );
   }
   function serviceForm(id) {
     const s = state.services.find((s) => s.id === id) || {
@@ -1449,6 +1496,7 @@
       if (action === "refresh") await refresh();
       if (action === "new-service") serviceForm();
       if (action === "edit-service") serviceForm(id);
+      if (action === "delete-service") deleteService(id);
       if (action === "import-leads") importLeadsForm();
       if (action === "report-tab") {
         reportTab = id;

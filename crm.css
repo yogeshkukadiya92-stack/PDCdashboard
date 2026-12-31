@@ -280,6 +280,7 @@
 }
 .crm-overdue { color: var(--rose); font-weight: 600; }
 #reportTable .crm-table td { min-width: 86px; }
+#reportTable .crm-table td[data-col="Phone"] { white-space: nowrap; }
 #reportTable .crm-table td:first-child { min-width: 142px; }
 #reportTable .crm-table td:nth-last-child(2) { white-space: pre-wrap; }
 .crm-periods, .ops-tabs {
@@ -900,3 +901,12 @@ button.sales-stat:is(:focus-visible,[aria-pressed="true"]) { outline: 2px solid 
 .lp-switch { margin: 0 0 1rem; }
 .lp-switch button { border: 1px solid #b6c9ce; border-radius: 8px; background: white; color: #164551; padding: .6rem 1rem; cursor: pointer; }
 .lp-switch button[aria-pressed="true"] { background: #115e59; color: white; }
+
+.crm-lead-pagination { margin-top: 8px; }
+.crm-lead-pagination [hidden] { display: none; }
+.crm-lead-pagination [role="status"] { margin-inline-end: auto; }
+@container crm (max-width: 610px) {
+  #crmLeadRows td .ghost-button, .crm-lead-pagination .ghost-button { min-height: 44px; }
+  #crmLeadRows td { overflow-wrap: anywhere; }
+  #salesLeadList .crm-filters label:has(#crmSearch) { grid-column: 1 / -1; }
+}

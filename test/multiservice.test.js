@@ -423,8 +423,24 @@ test("multiple services, lead effort, approvals, imports, attribution and access
       ).data.byService.find((s) => s.id === service.id).confirmed,
       1,
     );
+    const stateBeforeDelete = (await req("/api/state", "GET", undefined, admin)).data;
+    const linked = stateBeforeDelete.services.find(s => s.id === service.id);
+    const unused = (await req("/api/services", "POST", {
+      ...serviceInput, name: "Unused workshop",
+    }, admin)).data;
+    const deleteService = (s, cookie, version = s.updatedAt) =>
+      req(`/api/services/${s.id}`, "DELETE", { expectedUpdatedAt: version }, cookie);
+
+    assert.equal((await deleteService(unused, sc)).status, 403);
+    assert.equal((await deleteService(unused, admin, "stale")).status, 409);
+    assert.equal((await deleteService(linked, admin)).status, 409);
+    assert.equal((await deleteService(stateBeforeDelete.services.find(s => s.id === "pdc"), admin)).status, 409);
+    assert.equal((await deleteService(unused, admin)).status, 200);
+    assert.equal((await deleteService(unused, admin)).status, 404);
     const state = (await req("/api/state", "GET", undefined, admin)).data;
     assert.equal(state.clients.length, 1);
+    assert.ok(state.services.some(s => s.id === linked.id));
+    assert.ok(!state.services.some(s => s.id === unused.id));
     assert.ok(state.activities.some((a) => a.text === "Sent brochure"));
   } finally {
     const stopped = new Promise((resolve) => server.once("exit", resolve));

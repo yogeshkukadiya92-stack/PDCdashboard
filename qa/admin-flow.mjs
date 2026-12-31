@@ -84,6 +84,17 @@ await expectStatuses(Array(8).fill(0));
 await expectNoDemo();
 assert.equal(await page.locator("#crmLeadRows [data-crm=detail]").count(), 0);
 await page.getByRole("link", { name: "Services", exact: true }).click();
+await page.setViewportSize({ width: 390, height: 844 });
+const unusedService = page.locator("#view-services tr").filter({ hasText: "Therapy Session" });
+await unusedService.getByRole("button", { name: "Delete", exact: true }).click();
+const deleteDialog = page.locator("#crmDialog");
+assert.match(await deleteDialog.innerText(), /Therapy Session/);
+await deleteDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+await unusedService.waitFor();
+await unusedService.getByRole("button", { name: "Delete", exact: true }).click();
+await deleteDialog.getByRole("button", { name: "Delete service", exact: true }).click();
+await unusedService.waitFor({ state: "detached" });
+await page.setViewportSize({ width: 1440, height: 900 });
 await page.getByRole("button", { name: "+ Add service", exact: true }).click();
 await page.locator("#crmDialog [name=name]").fill("Workshop QA");
 await page.locator("#crmDialog [name=price]").fill("2500");
@@ -110,12 +121,24 @@ await page
   .selectOption({ label: "Sales QA" });
 await page.locator("#crmDialog [name=source]").fill("YouTube live");
 await page.locator("#crmDialog [name=sourceDetails]").fill("October webinar");
+await page.locator("#crmDialog [name=followUpAt]").fill("2090-01-01T10:00");
 await page.getByRole("button", { name: "Create lead", exact: true }).click();
 await page.locator("#crmDialog").waitFor({ state: "hidden" });
 await expectMetrics({ pendingLeads: "1", newLeads: "1" });
 await expectNoDemo();
 assert.deepEqual(await leadNames(), ["QA Buyer"]);
 await expectStatuses([1, 0, 0, 0, 0, 0, 0, 0]);
+for (const [selector, label] of [["#crmOwner", "Sales QA"], ["#crmService", "Workshop QA"], ["#crmStage", "New"], ["#crmFollow", "Upcoming"]]) {
+  await page.locator(selector).selectOption({ label });
+  assert.deepEqual(await leadNames(), ["QA Buyer"]);
+}
+for (const value of ["today", "due", "overdue"]) {
+  await page.locator("#crmFollow").selectOption(value);
+  assert.match(await leadRows.innerText(), /No matching leads/);
+}
+for (const selector of ["#crmOwner", "#crmService", "#crmStage", "#crmFollow"]) {
+  await page.locator(selector).selectOption("");
+}
 await page
   .locator("#crmLeadRows")
   .getByRole("button", { name: "Log call", exact: true })
