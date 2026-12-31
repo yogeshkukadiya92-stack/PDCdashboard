@@ -918,8 +918,16 @@ function zohoControl(client, kind, payment) {
   if (!canView("installments")) return "";
   const record = zohoDocument(client.id, kind, payment?.id);
   if (record && !record.pending) {
-    const status = record.review ? "Review in Zoho Books" : record.status;
+    const status = record.review ? "Review in Zoho Books" : record.status === "sent" ? "Finalized" : record.status;
+    const mode = String(payment?.mode || "").trim().toLowerCase();
+    const draft = kind === "invoice" && record.status === "draft" && !record.review;
+    const depositPending = draft && mode === "cash" && !payment.cash?.deposit;
+    const canFinalize = draft && zohoState.configured && (payment.cash?.deposit ||
+      ["online", "upi", "card", "bank transfer"].includes(mode));
     return `<span>Zoho ${kind} ${escapeHtml(record.number)} · ${formatCurrency(record.amount)} · ${escapeHtml(status)}</span>
+      ${depositPending ? '<small class="muted">Cash deposit pending</small>' : ""}
+      ${canFinalize ? `<button type="button" class="ghost-button small" data-action="zoho-finalize-invoice"
+        data-reference="${escapeHtml(record.reference)}">Finalize invoice</button>` : ""}
       ${kind === "invoice" && zohoState.configured ? `<button type="button" class="ghost-button small"
         data-action="zoho-download-invoice" data-reference="${escapeHtml(record.reference)}"
         aria-label="Download invoice ${escapeHtml(record.number)} PDF">Download PDF</button>` : ""}`;
@@ -930,6 +938,25 @@ function zohoControl(client, kind, payment) {
     data-id="${escapeHtml(client.id)}" data-kind="${kind}" data-payment-id="${escapeHtml(payment?.id || "")}">
     ${record?.pending ? "Check Zoho " + kind : "Create Zoho " + kind}
   </button>`;
+}
+
+async function finalizeZohoInvoice(button) {
+  const record = zohoState.documents.find(entry => entry.reference === button.dataset.reference);
+  if (!record || button.disabled ||
+      !confirm(`Finalize Zoho invoice ${record.number} for ${formatCurrency(record.amount)}? This changes its status to Sent in Zoho Books without emailing the customer.`)) return;
+  button.disabled = true;
+  try {
+    const saved = await api("/api/finance/zoho-invoice-finalize", {
+      method: "POST", body: JSON.stringify({ reference: record.reference }),
+    });
+    Object.assign(record, saved);
+    renderDetails();
+    showToast(`Zoho invoice ${saved.number} finalized.`);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function downloadZohoInvoice(button) {
@@ -1822,6 +1849,7 @@ function handleAction(event) {
   if (action === "meeting-note") editMeetingNote(id, meetingId);
   if (action === "cash-holder" || action === "cash-deposit") openCashReceipt(action, id, paymentId);
   if (action === "zoho-document") createZohoDocument(button);
+  if (action === "zoho-finalize-invoice") finalizeZohoInvoice(button);
   if (action === "zoho-download-invoice") downloadZohoInvoice(button);
   if (action === "payment-delete") deletePayment(id, paymentId);
 }

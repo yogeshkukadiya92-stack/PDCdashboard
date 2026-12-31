@@ -11,6 +11,7 @@ test("Zoho documents use the receipt and plan amounts and recover an uncertain s
   const posts = [];
   let pdfRequests = 0;
   let validPdf = true;
+  let finalizations = 0;
   const db = new DatabaseSync(":memory:");
   const zoho = createZohoBooks({
     db, audit: () => {}, getClient: () => client, getReceipts: () => receipts,
@@ -28,6 +29,15 @@ test("Zoho documents use the receipt and plan amounts and recover an uncertain s
         assert.equal(url.searchParams.get("invoice_ids"), "100");
         assert.equal(options.headers.Accept, "application/pdf");
         return new Response(validPdf ? "%PDF-1.7 test invoice" : "Unexpected invoice data");
+      }
+      if (url.pathname === "/books/v3/invoices/100") {
+        return Response.json({ code: 0, invoice: [...saved.values()].find(entry => entry.invoice_id) });
+      }
+      if (url.pathname === "/books/v3/invoices/100/status/sent") {
+        assert.equal(options.method, "POST");
+        finalizations++;
+        [...saved.values()].find(entry => entry.invoice_id).status = "sent";
+        return Response.json({ code: 0 });
       }
       const resource = url.pathname.split("/").at(-1);
       if (resource === "contacts") return Response.json({ code: 0, contacts: [{
@@ -55,7 +65,14 @@ test("Zoho documents use the receipt and plan amounts and recover an uncertain s
   assert.equal(zoho.list()[0].pending, true);
   const recovered = await zoho.create({}, invoice);
   assert.equal(recovered.amount, 20000);
-  assert.deepEqual(await zoho.create({}, invoice), recovered);
+  await assert.rejects(zoho.finalizeInvoice({}, recovered.reference), { status: 409 });
+  assert.equal(finalizations, 0);
+  receipts[0].cash = { deposit: { id: "deposit-1" } };
+  assert.equal((await zoho.finalizeInvoice({}, recovered.reference)).status, "sent");
+  assert.equal((await zoho.finalizeInvoice({}, recovered.reference)).status, "sent");
+  assert.equal(finalizations, 1);
+
+  assert.equal((await zoho.create({}, invoice)).status, "sent");
   assert.equal(posts.length, 1);
   assert.equal(posts[0].line_items[0].item_id, "456");
   assert.match(posts[0].line_items[0].description, /Remaining service balance: INR 15000.00/);

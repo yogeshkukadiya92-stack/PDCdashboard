@@ -2,6 +2,8 @@
 
 The integration uses Zoho Books with INR customers. In PDC, open **Payment & Finance → Installments** and select the client. **Create Zoho estimate** uses the full service amount. **Create Zoho invoice** next to a payment uses that payment amount. PDC creates a draft and displays its number and status. Use **Download PDF** beside a linked invoice to save the Zoho Books PDF from PDC. Customer email and payment receipt posting are separate actions in Zoho.
 
+Review the invoice draft before clicking **Finalize invoice**. The button is available for online payments or cash payments with a recorded deposit. Finalization marks the invoice as **Sent** in Zoho Books without sending an email. Cash payments awaiting deposit can remain as drafts.
+
 ## Set up the organization
 
 1. Identify the Zoho Books organization ID and its data center. Use the organization that will issue the PDC documents.

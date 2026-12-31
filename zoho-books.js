@@ -199,15 +199,55 @@ export function createZohoBooks({ db, fail, getClient, getReceipts, audit, env =
     }
   }
 
-  async function invoicePdf(reference) {
+  function linkedInvoice(reference) {
     const saved = find.get(String(reference || ""));
     if (!saved?.document || saved.kind !== "invoice" ||
         reference !== referenceFor(saved.client_id, saved.kind, saved.payment_id))
       fail("Linked Zoho invoice not found.", 404);
-    if (!configured) fail("Connect Zoho Books before downloading the invoice.", 503);
-
+    if (!configured) fail("Connect Zoho Books to use this invoice.", 503);
     const invoice = JSON.parse(saved.document);
     if (!isId(invoice.id)) fail("Linked Zoho invoice not found.", 404);
+    return { saved, invoice };
+  }
+
+  async function finalizeInvoice(user, reference) {
+    const { saved, invoice } = linkedInvoice(reference);
+    const client = getClient(saved.client_id);
+    const payment = client && getReceipts(client).find(entry => entry.id === saved.payment_id);
+    const mode = normalizeName(payment?.mode);
+    const eligible = mode === "cash" ? Boolean(payment.cash?.deposit)
+      : ["online", "upi", "card", "bank transfer"].includes(mode);
+    if (!eligible || paise(payment?.amount) !== saved.amount)
+      fail("Finalize an invoice only after an online payment or a recorded cash deposit.", 409);
+    if (activeClients.has(client.id)) fail("A Zoho document is already being checked for this client.", 409);
+
+    activeClients.add(client.id);
+    try {
+      const path = `invoices/${invoice.id}`;
+      let current = (await books(path)).invoice;
+      if (current?.reference_number !== reference || current.currency_code !== "INR" ||
+          paise(current.total) !== saved.amount) fail("Review the invoice reference, amount and currency in Zoho Books.", 409);
+      if (current.status === "draft") {
+        await books(`${path}/status/sent`, {}, {});
+        current = (await books(path)).invoice;
+      }
+      if (!["sent", "unpaid", "overdue", "partially_paid", "paid"].includes(current?.status) ||
+          current.reference_number !== reference || current.currency_code !== "INR" ||
+          paise(current.total) !== saved.amount)
+        fail("Zoho Books did not confirm the invoice status. Review it before retrying.", 409);
+
+      const result = { ...invoice, number: String(current.invoice_number || invoice.number),
+        status: current.status, review: false };
+      finish.run(JSON.stringify(result), reference);
+      if (invoice.status === "draft") audit(user, "zoho_invoice_finalized", client.id);
+      return result;
+    } finally {
+      activeClients.delete(client.id);
+    }
+  }
+
+  async function invoicePdf(reference) {
+    const { invoice } = linkedInvoice(reference);
     const response = await booksRequest("invoices/pdf", { invoice_ids: invoice.id }, undefined, "application/pdf");
     if (!response.ok) fail("Zoho Books could not provide the invoice PDF. Check the invoice in Zoho Books.", 502);
     const bytes = await response.arrayBuffer().catch(() => null);
@@ -228,10 +268,10 @@ export function createZohoBooks({ db, fail, getClient, getReceipts, audit, env =
       if (!id) continue;
       const old = before.find(payment => payment.id === id);
       const next = after.find(payment => payment.id === id);
-      if (!next || paise(next.amount) !== paise(old?.amount))
-        fail("Keep the amount and payment entry linked to the Zoho invoice.", 409);
+      if (!next || paise(next.amount) !== paise(old?.amount) || normalizeName(next.mode) !== normalizeName(old?.mode))
+        fail("Keep the amount and payment mode linked to the Zoho invoice.", 409);
     }
   }
 
-  return { configured, list, create, protectReceipts, invoicePdf };
+  return { configured, list, create, protectReceipts, invoicePdf, finalizeInvoice };
 }

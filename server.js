@@ -808,6 +808,11 @@ const server = http.createServer(async (req, res) => {
         });
         return res.end(pdf);
       }
+      if (p === "/api/finance/zoho-invoice-finalize" && req.method === "POST") {
+        requirePage(u, "installments");
+        const { reference } = await body(req);
+        return json(await zohoBooks.finalizeInvoice(u, reference));
+      }
       if (p === "/api/finance/zoho-document" && req.method === "POST") {
         requirePage(u, "installments");
         return json(await zohoBooks.create(u, await body(req)));
