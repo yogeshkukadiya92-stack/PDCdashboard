@@ -1317,12 +1317,13 @@ const server = http.createServer(async (req, res) => {
       ".html": "text/html",
       ".js": "text/javascript",
       ".css": "text/css",
+      ".wasm": "application/wasm",
       ".webp": "image/webp",
       ".png": "image/png",
     };
     res.writeHead(200, {
       "Content-Type": types[path.extname(file)] || "application/octet-stream",
-      "Cache-Control": "no-cache",
+      "Cache-Control": /^assets\/pdc-tinyasr-.*\.gz$/.test(file) ? "public, max-age=86400" : "no-cache",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
       "X-Frame-Options": "DENY",

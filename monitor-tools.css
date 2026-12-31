@@ -36,3 +36,4 @@ body[data-role="finance"] #view-installments .detail-summary {grid-template-colu
   #askResult .ask-row {align-items:flex-start;flex-direction:column;gap:1px}
   #askResult .ask-row span {text-align:left}
 }
+#askPdcDialog .ask-voice {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
