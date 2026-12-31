@@ -1,5 +1,6 @@
 /* Operations workspace: server scopes every record and validates every mutation. */
 (() => {
+  let renewalPeriod="all";
   let state,
     data,
     tab = "work",
@@ -271,10 +272,16 @@
           manager() && !d.serviceStatus ? btn("delivery", "Update", d.id) : "",
         ]),
       )}`;
-    if (tab === "renewals")
-      content = `<p>Overdue renewals and services ending within ${e(data.settings.renewalDays)} days. Record new purchases and payments separately.</p>${table(
+    if (tab === "renewals") {
+      const today=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"});
+      const soon=new Date(Date.parse(today)+7*86400000).toISOString().slice(0,10);
+      const renewals=data.renewals.filter(r=>renewalPeriod==="all" ||
+        (renewalPeriod==="late" ? r.endsOn<today : renewalPeriod==="soon" ? r.endsOn>=today && r.endsOn<=soon : r.endsOn>soon));
+      content = `<label>Renewals (${renewals.length}) <select id="renewalPeriod">
+        <option value="all">All dates</option><option value="late">Overdue</option>
+        <option value="soon">Today through next 7 days</option><option value="later">Later</option></select></label><p>Overdue renewals and services ending within ${e(data.settings.renewalDays)} days. Record new purchases and payments separately.</p>${table(
         ["Client", "Service", "Ends on", "Status", "Next follow-up", "Action"],
-        data.renewals.map((r) => [
+        renewals.map((r) => [
           e(r.name),
           e(r.serviceName),
           e(r.endsOn),
@@ -283,6 +290,7 @@
           btn("renewal", "Update", r.id),
         ]),
       )}`;
+    }
     if (tab === "commission") content = commissionTable();
     if (tab === "messages")
       content = `<p>${data.integrations?.whatsapp ? "WhatsApp API configured. Delivery is not confirmed by provider acceptance." : "Manual WhatsApp drafts are available. Automatic WhatsApp sending is not connected."} Send follow-ups from a lead's Open screen.</p>${admin() ? btn("template", "Add template") : ""}${table(
@@ -324,6 +332,11 @@
       )}<h3>Connections</h3><p><strong>Excel:</strong> Ready. Import .xlsx or CSV from CRM → Import leads.</p><p><strong>Automatic lead intake:</strong> ${data.integrations.intake ? "Token configured" : "Not connected"}. Website/automation can POST leads to <code>${e(location.origin)}/api/intake/leads</code>.</p>${btn("intake-token", data.integrations.intake ? "Rotate intake token" : "Create intake token")}<details><summary>Integration instructions</summary><p>Send a server-side Authorization: Bearer token header and JSON fields externalId, name, phone, serviceId, source. Same source + externalId is idempotent. Reusing a phone for the same service returns a duplicate error. Never place the token in Excel or a public website.</p><p>WhatsApp API: configure WHATSAPP_TOKEN, WHATSAPP_PHONE_ID and WHATSAPP_API_VERSION on the server. Use approved templates without variables for API sending; manual drafts support {{name}} and {{service}}.</p><p>AI call summaries: configure OPENAI_API_KEY and optionally OPENAI_SUMMARY_MODEL. Add a consented transcript from call history. Recording links are stored; calls are not automatically recorded or transcribed.</p></details><p><strong>WhatsApp API:</strong> ${data.integrations.whatsapp ? "Configured" : "Not connected"} · <strong>AI summaries:</strong> ${data.integrations.ai ? "Configured" : "Not connected"}</p>`;
     document.querySelector("#view-operations").innerHTML =
       `<div class="crm-page-heading"><h2>Sales operations</h2>${btn("refresh", "Refresh")}</div><div class="crm-row-actions ops-tabs">${tabs.map(([id, label]) => `<button type="button" class="${tab === id ? "primary-button" : "ghost-button"}" data-ops="tab" data-id="${id}" aria-pressed="${tab === id}">${label}</button>`).join("")}</div><section class="panel crm-panel">${content}</section>`;
+    const period=document.querySelector("#renewalPeriod");
+    if(period){
+      period.value=renewalPeriod;
+      period.onchange=()=>{renewalPeriod=period.value;render();};
+    }
     if (tab === "calendar") window.calendarMount?.();
     document.querySelector("#opsMonth")?.addEventListener("change",async (event) => {
       if (event.target.value) {

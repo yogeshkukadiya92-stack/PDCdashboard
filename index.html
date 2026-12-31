@@ -244,12 +244,12 @@
           aria-label="Dashboard summary"
         >
           <article class="metric accent-teal">
-            <p>Active Clients</p>
+            <p>Active Clients · incl. upcoming</p>
             <strong id="totalClients">0</strong>
           </article>
           <article class="metric accent-blue">
             <div class="overview-meeting-label">
-              <p>Meetings this month</p>
+              <p>Meetings this month · active list</p>
               <button type="button" id="overviewMeetingsLink" data-overview-meetings="" aria-label="Open meeting calendar" title="Open meeting calendar" hidden>
                 <i data-lucide="calendar-days"></i>
               </button>
@@ -302,7 +302,7 @@
               <strong id="nutritionistOldClients">0</strong>
             </article>
             <article>
-              <span>Meetings this month</span>
+              <span>Meetings this month · all clients</span>
               <div class="overview-meeting-total"><strong id="nutritionistMonthMeetings">0</strong><small id="nutritionistMeetingSummary"></small></div>
             </article>
           </div>
@@ -609,6 +609,11 @@
             ></select>
           </div>
 
+          <div class="history-jumps">
+            <button type="button" class="ghost-button" data-jump="meetingHistoryTitle">Meetings</button>
+            <button type="button" class="ghost-button" data-jump="installmentTitle">Payments</button>
+            <button type="button" class="ghost-button" data-jump="detailSummary">Renewal</button>
+          </div>
           <div class="detail-summary" id="detailSummary"></div>
 
           <div class="history-grid">

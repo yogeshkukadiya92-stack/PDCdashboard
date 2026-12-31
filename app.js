@@ -572,7 +572,7 @@ document.querySelector("#view-overview").addEventListener("click", event => {
 function renderNutritionistOverview() {
   if (!elements.overviewNutritionist) return;
   const nutritionist = selectedOverviewNutritionist();
-  const selectedClients = clientsForNutritionist(nutritionist);
+  const selectedClients = [...clientsForNutritionist(nutritionist)].sort((a,b)=>Number(inOldList(a))-Number(inOldList(b)));
   const activeClients = selectedClients.filter(inActiveList);
   const oldClients = selectedClients.filter(inOldList);
   const meetingClients = selectedClients.filter(
@@ -604,7 +604,9 @@ function renderNutritionistOverview() {
         const meetingText = monthMeetings.length
           ? monthMeetings.map(when).join(", ")
           : next ? "Next " + when(next) : "";
+        const archiveStart = inOldList(client) && !inOldList(selectedClients[index-1] || client);
         return `
+          ${inOldList(client) && (!index || archiveStart) ? '<details><summary>Archived clients ('+oldClients.length+')</summary>' : ''}
           ${dateHeading}
           <article class="nutritionist-client-card">
             <div>
@@ -618,6 +620,7 @@ function renderNutritionistOverview() {
               ${contactButton(client, "nutritionist-whatsapp", "message-circle", "WhatsApp", "primary-button small")}
             </div>
           </article>
+          ${inOldList(client) && index===selectedClients.length-1 ? "</details>" : ""}
         `;
       })
       .join("") ||
@@ -680,6 +683,7 @@ function filteredClients() {
     .sort((a, b) => {
       if (a.id === lastSavedClientId) return -1;
       if (b.id === lastSavedClientId) return 1;
+      if (inActiveList(a) !== inActiveList(b)) return inActiveList(a) ? -1 : 1;
       return (
         new Date(`${a.meetingDate}T00:00:00`) -
         new Date(`${b.meetingDate}T00:00:00`)
@@ -766,6 +770,7 @@ function renderClients() {
   elements.clientTable.innerHTML =
     rows ||
     `<tr><td colspan="11"><div class="empty-state">${clients.length ? "No clients match your search or filters." : currentUser?.role === "admin" ? "Select New Client to add your first client." : "No clients assigned yet."}</div></td></tr>`;
+  window.lucide?.createIcons({root: elements.clientTable});
 }
 
 function renderReminders() {
@@ -895,16 +900,10 @@ function renderClientBuckets() {
         ${activeClients.map((client) => renderBucketItem(client, "old")).join("") || `<div class="empty-state">No active clients found.</div>`}
       </section>
 
-      <section class="client-bucket">
-        <div class="bucket-heading">
-          <div>
-            <p class="eyebrow">Expired plans</p>
-            <h4>Old Clients</h4>
-          </div>
-          <span class="badge warning">${oldClients.length}</span>
-        </div>
+      <details class="client-bucket">
+        <summary>Old Clients (${oldClients.length})</summary>
         ${oldClients.map((client) => renderBucketItem(client, "active")).join("") || `<div class="empty-state">No old clients found.</div>`}
-      </section>
+      </details>
     </div>
   `;
 }
@@ -2124,6 +2123,37 @@ const viewAliases = {
   reminders: "view-reminders",
 };
 
+// Mirror only the destinations enabled for the current account.
+const operationsDock = document.createElement("nav");
+operationsDock.id="operationsDock";
+operationsDock.setAttribute("aria-label","Quick navigation");
+operationsDock.hidden=true;
+document.body.append(operationsDock);
+function updateDock() {
+  operationsDock.hidden = window.scrollY < 290 || !operationsDock.childElementCount ||
+    !currentUser || !!document.querySelector("dialog[open]");
+}
+window.addEventListener("scroll",updateDock,{passive:true});
+function renderDock(group) {
+  operationsDock.replaceChildren();
+  if(group==="operations"){
+    const add=(text,action)=>{
+      const control=document.createElement("button");
+      control.type="button";
+      control.textContent=text;
+      control.onclick=action;
+      operationsDock.append(control);
+    };
+    for(const [view,title] of [["monitor","Monitor"],["clients","Clients"],["meetings","Meetings"]]){
+      if(canView(view)) add(title,()=>{
+        switchView("view-"+view);
+        window.scrollTo({top:0,behavior:"instant"});
+      });
+    }
+    add("↑ Top",()=>window.scrollTo({top:0,behavior:"instant"}));
+  }
+  updateDock();
+}
 function switchView(viewId, { replace = false } = {}) {
   if (!currentUser) return;
   // The same list governs the chooser, sidebar, direct URLs and in-app shortcuts.
@@ -2132,6 +2162,7 @@ function switchView(viewId, { replace = false } = {}) {
   const activeLink = allowed.find((link) => link.dataset.view === requested);
   const view = activeLink?.dataset.view || "home";
   const group = activeLink?.dataset.group;
+  renderDock(group);
   closeDashboardMenus();
   const home = document.querySelector("#dashboardHome");
   const previous = document.querySelector(".page-section.active")?.id || "home";
@@ -2190,6 +2221,10 @@ function switchView(viewId, { replace = false } = {}) {
 }
 
 function bindEvents() {
+  document.querySelector(".history-jumps").addEventListener("click",event=>{
+    const id=event.target.dataset.jump;
+    if(id) document.getElementById(id)?.scrollIntoView({block:"start"});
+  });
   document.addEventListener("click", handleGlobalButtonClick, true);
   elements.loginForm.addEventListener("submit", handleLogin);
   document.querySelector("#loginRole").addEventListener("change", event => {
@@ -2300,6 +2335,5 @@ Object.assign(window, {
 });
 
 bindEvents();
-applyAuthState();
 resetForm();
 render();

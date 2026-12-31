@@ -13,11 +13,12 @@
     weekly: "Weekly check-ins", progress: "Progress", team: "Team performance",
     reports: "Reports", settings: "Settings",
   };
-  const compactTabs = {live:"Live", food:"Photos", feedback:"Feedback", weekly:"Weekly", team:"Team"};
+  const compactTabs = {live:"Live", food:"Photos", feedback:"Feedback", weekly:"Check-ins", team:"Performance"};
   const defaults = () => ({
-    tab: "live", demoStep: -1, query: "", coach: "", filter: "tracked", client: "", page: 0, priorPage: 0,
+    tab: "live", query: "", coach: "", filter: "tracked", client: "", page: 0, priorPage: 0,
     period: "daily", groupBy: "coach", reviewGroup: "", breakdown: false, days: 90, selectedDate: "",
   });
+  let previousList, showMetrics=false;
   let ui = defaults(), data, people, rows = [], request = 0;
   const e = (x) => String(x ?? "").replace(/[&<>"']/g, (ch) =>
     ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[ch]);
@@ -187,11 +188,12 @@
       </button>`;
     };
     return `<div class="mon-counts">
-        ${metric("active","Active Clients","Show all active clients in this selection")}
-        ${metric("mealsDone","All Meal Updates Received","All three meals logged, including manual entries")}
-        ${metric("missing","Updates Missing","One or more meals not logged yet, including meals due later")}
-        ${metric("intervention","My Intervention Required",canManage()?"Clients with an admin escalation or an alert assigned to you":"Clients with an alert assigned to you")}
+        ${metric("active",data.date===data.today?"Active today":"In plan","Show all active clients in this selection")}
+        ${metric("mealsDone","Meals complete","All three meals logged, including manual entries")}
+        ${metric("missing","Incomplete","One or more meals not logged yet, including meals due later")}
+        ${metric("intervention","My action",canManage()?"Clients with an admin escalation or an alert assigned to you":"Clients with an alert assigned to you")}
       </div>
+      <button type="button" class="mon-link" data-mon-metrics aria-expanded="${showMetrics}">${showMetrics?"Hide details":"Photos & weekly"}</button>
       <div class="mon-received">
         ${slots.map(s=>metric(s+"Photo",titles[s]+" Food Photos",titles[s]+" photos received on "+fmt(data.date),true)).join("")}
         ${metric("weightDone","Weekly Weight Updates","Weight recorded for the week of "+fmt(data.weekStart),true)}
@@ -199,7 +201,7 @@
       </div>
       <div class="mon-actions mon-quick">
         ${button('data-mon-filter="pending"',count(active,tests.pending)+" overdue","mon-link")}
-        ${button('data-mon-filter="feedback" title="Awaiting coach feedback"',feedback+(feedback===1?" needs feedback":" need feedback"),"mon-link")}
+        ${button('data-mon-filter="feedback" title="Coach feedback including upcoming deadlines"',count(active,r=>r.late.has("feedback"))+" late · "+feedback+" feedback","mon-link")}
         ${earlier?button("data-mon-overdue",earlier+(earlier===1?" earlier follow-up":" earlier follow-ups"),"mon-link"):""}
         ${allowed("reports") ? button('data-mon-weekly aria-label="Weekly review"',"Weekly review","mon-link") : ""}
       </div>`;
@@ -212,7 +214,7 @@
   function tools() {
     const selector=ui.tab==="live" ? "" : coachSelect();
     return `<div class="mon-filters${selector?"":" mon-live-filters"}">
-      <label>Search clients<input id="monSearch" type="search" placeholder="Name, phone or team" value="${e(ui.query)}"></label>
+      <label>Search clients<input id="monSearch" type="search" placeholder="Search" value="${e(ui.query)}"></label>
       ${selector ? `<label>Coach${selector}</label>` : ""}
       <label>Show<select id="monFilter">${Object.entries(filterNames).map(([k,v])=>option(k,v,ui.filter)).join("")}</select></label>
     </div>`;
@@ -275,7 +277,7 @@
         clientName(r.c) + (!r.c.active ? "<small>Outside plan</small>" : ""),
         ...[...slots,"feedback"].map(k=>statusCell(r,k)),
         startingWeight(r.c),currentWeight(r),statusCell(r,"form"),starReview(r),meetingCell(r.c),
-        `<div class="mon-client-controls">${edit(r.c,"profile",allowed("fullLink")?"Profile & link":"Profile",data.date,"","mon-link")}${serviceAction(r.c)}</div>`,
+        `<div class="mon-client-controls"><button type="button" class="mon-link" data-mon-more aria-expanded="false">Details</button>${edit(r.c,"profile",allowed("fullLink")?"Profile & link":"Profile",data.date,"","mon-link")}${serviceAction(r.c)}</div>`,
       ]),"mon-matrix"));
     return `<small role="status">${list.length===total ? total : list.length+" of "+total} ${total===1?"client":"clients"} · Week of ${fmt(data.weekStart)}</small>${matrix}`;
   }
@@ -283,7 +285,7 @@
     const byId=new Map(list.map(r=>[r.c.id,r.c]));
     const prior=(data.followups||[]).filter(f=>byId.has(f.clientId));
     if(!prior.length) return "";
-    return header("Earlier follow-ups · "+prior.length,"Record the missing entries or confirm that a follow-up took place. Closing a follow-up keeps the original attendance unchanged.")+
+    return '<section class="mon-prior mon-stack">'+header("Earlier follow-ups · "+prior.length,"Record the missing entries or confirm that a follow-up took place. Closing a follow-up keeps the original attendance unchanged.")+
       pageOf(prior, slice=>table(["Client / plan","Date","Missing updates","Follow-up"], slice.map(f=>{
         const c=byId.get(f.clientId);
         const items=f.missing.map(type=>edit(c,slots.includes(type)?"meal":type==="feedback"?"feedback":"weekly",
@@ -294,15 +296,16 @@
             <button class="primary-button" type="submit">Confirm follow-up</button>
           </form></details>`;
         return [clientName(c),fmt(f.date),'<div class="mon-actions">'+items+'</div>',action];
-      })),12,true);
+      })),12,true)+"</section>";
   }
   function pending(list) {
     const priority = {admin:3,leader:2,coach:1};
     const alerts = list.flatMap(r=>r.c.alerts.map(a=>({a,c:r.c})))
       .sort((x,y)=>priority[y.a.level]-priority[x.a.level] || x.a.dueAt.localeCompare(y.a.dueAt));
     const prior=earlierFollowups(list);
+    if(ui.priorFirst && prior) return prior+button('data-mon-path="pending"',"Show all alerts");
     if (!alerts.length) return empty("No overdue updates for this date", "Only items past their scheduled time appear here.")+prior;
-    return pageOf(alerts, slice=>table(["Client / plan","Update","Due (IST)","Assigned to","Escalation","Action"],
+    return `<strong>${alerts.length} overdue alerts · ${list.length} clients in view</strong>`+pageOf(alerts, slice=>table(["Client / plan","Update","Due (IST)","Assigned to","Escalation","Action"],
       slice.map(({a,c})=>{
         const tab = slots.includes(a.type)?"meal":a.type==="feedback"?"feedback":"weekly";
         return [clientName(c),e(a.label),stamp(a.dueAt),e(a.owner),
@@ -311,10 +314,16 @@
             edit(c,tab,"Update",data.date,tab==="meal"?a.type:"") || "—"];
       })))+prior;
   }
+  function estimatedNutrition(day) {
+    const rows = slots.map(slot => day.meals[slot]?.nutrition).filter(Boolean);
+    if (!rows.length) return "";
+    const [k,p,f,c] = rows[0].map((_,i) => Math.round(rows.reduce((sum,row) => sum + row[i],0)*10)/10);
+    return `<p>Estimated · ${rows.length}/3 slots<br>${k} kcal · Protein ${p} g · Fat ${f} g · Carbs ${c} g</p>`;
+  }
   function photos(list) {
     return pageOf(list, slice=>slice.map(({c,day})=>frozen(c) ?
       `<article class="mon-frozen mon-frozen-card"><div>${clientName(c)}</div>${serviceNotice(c)}${serviceAction(c)}</article>` :
-      `<article class="mon-meals"><div>${clientName(c)}</div>${slots.map(slot=>{
+      `<article class="mon-meals"><div>${clientName(c)}${estimatedNutrition(day)}</div>${slots.map(slot=>{
         const meal = day.meals[slot];
         return `<button type="button" ${editAttrs(c,"meal",data.date,slot)} class="mon-photo">
           ${meal ? image(meal,c.profile.consent):'<span class="mon-manual">Add entry</span>'}
@@ -546,7 +555,7 @@
     const team=allowed("team") ? header("Team performance",period,choices({coach:"By coach",leader:"By team leader"},ui.groupBy,"mon-group")) +
       teamTable(list,dates)+`<p class="mon-caption">Grouped by current assignment. Completion counts ${mealMode()?"feedback on recorded meals":"one feedback update per active client per day"}, including items not due yet. Response time starts with the ${mealMode()?"corresponding":"first"} meal entry. Support is the mean weekly coach support rating.</p>` : "";
     const controls=choices({daily:"Daily",weekly:"Weekly"},ui.period,"mon-period");
-    if(ui.tab==="team") return panel(controls+team);
+    if(ui.tab==="team") return panel('<div class="mon-actions">'+coachSelect()+controls+"</div>"+team);
     const exportButtons = ["xlsx","pdf"].map(format=>button(`data-mon-export="${ui.period}" data-format="${format}"`,format==="xlsx"?"Excel":"PDF")).join("");
     const toolbar=`<div class="mon-report-bar">${header(weekly?"Weekly report":"Daily report",period,
       `<div class="mon-actions">${rows.length?coachSelect():""}${controls}${exportButtons}</div>`)}
@@ -564,7 +573,10 @@
           return [fmt(date),r.clients,...r.bySlot,`${r.received}/${r.expected}`,r.completed];
         }))}`;
     if (!weekly) return toolbar+panel(breakdown)+(team ? panel(team) : "");
-    return toolbar+weeklyCards(list)+`<details class="mon-panel" id="monBreakdown" ${ui.breakdown?"open":""}>
+    return toolbar+panel(`<div class="mon-tiles week-summary">
+      ${tile("Meals this week",sum.meals,{den:sum.days*3})}
+      ${tile("Feedback this week",sum.received,{den:sum.expected})}
+      </div>`)+weeklyCards(list)+`<details class="mon-panel" id="monBreakdown" ${ui.breakdown?"open":""}>
       <summary>Weekly totals and daily breakdown${team?" · Team performance":""}</summary>
       <div class="mon-stack">${breakdown}${team}</div>
     </details>`;
@@ -615,7 +627,7 @@
     }
     const renderers={live,pending,food:photos,feedback:feedbackList,weekly:weeklyList};
     const details = {
-      pending:"Only overdue items for the selected day are shown.",
+      pending:ui.priorFirst?"Earlier follow-ups":"Overdue alerts and earlier follow-ups",
       food:"Open a meal to inspect its photo, add a photo or log it manually.",
       feedback:mealMode()?"One review for each logged meal.":"One coach update per day.",
       weekly:`Week of ${fmt(data.weekStart)} · Weight due ${weekdays[data.settings.weightDay-1]} · Form due ${weekdays[data.settings.formDay-1]}`,
@@ -623,11 +635,26 @@
     const output = !rows.length?noClients():!list.length?
       empty("No matching clients","Check the selected date, assignment or filters.",button("data-mon-clear","Show all clients")) :
       renderers[ui.tab](list,matching.length);
+    root.toggleAttribute("data-show-extra",["feedback","weight","weightDone","form","formDone","intervention"].includes(ui.filter));
     const liveSummary = root.querySelector("#monSummaryBody");
     if(liveSummary) liveSummary.innerHTML=summary(matching);
+    const badge=root.querySelector(".mon-badge");
+    if(badge){
+      const ids=new Set(matching.map(r=>r.c.id));
+      const prior=(data.followups||[]).filter(f=>ids.has(f.clientId)).length;
+      badge.textContent=matching.reduce((n,r)=>n+r.c.alerts.length,0)+prior;
+      badge.title="Alerts and earlier follow-ups";
+    }
     const preview=ui.tab==="weekly" ? '<a class="mon-preview" href="/weekly-form.html#preview" target="_blank" rel="noopener noreferrer">Preview form ↗</a>' : "";
     root.querySelector("#monResults").innerHTML = liveSummary ? output :
       header(tabs[ui.tab],details[ui.tab],`<div class="mon-actions"><small role="status">${list.length} of ${rows.length} clients</small>${preview}</div>`) + output;
+    if(root.hasAttribute("data-show-extra")) {
+      for(const toggle of root.querySelectorAll("[data-mon-more]")){
+        toggle.closest("tr").classList.add("expanded");
+        toggle.setAttribute("aria-expanded","true");
+        toggle.textContent="Less";
+      }
+    }
     if (ui.changedService) {
       const action=root.querySelector(`#monResults [data-mon-client="${CSS.escape(ui.changedService)}"]`);
       action?.closest("tr,article")?.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -638,74 +665,11 @@
   }
   // Show this optional, read-only guide only alongside the five sample records.
   // Every step uses the same live views, forms and calculations as ordinary clients.
-  const demoSteps = [
-    ["live","Five sample clients","Choose a coach, then select a count or bar to see the matching clients. Meal totals include manual entries. Photo bars count images only. Overdue lists clients who missed a deadline."],
-    ["live","Set up a client","Open Riya’s profile to see her goal. For a new client, assign a staff account and record consent before creating a private check-in link.","Riya’s profile","profile","riya"],
-    ["food","Photo and manual entries","Open Riya’s photo to see the time and note. Neha’s manual entry shows a meal that staff recorded without a photo.","Morning photo","meal","riya"],
-    ["feedback","Coach feedback","Review Aarav’s meals and select Give feedback. The client can read saved feedback through their private link.","Aarav’s feedback","feedback","aarav"],
-    ["weekly","Weight and weekly form","Type a weight and select Save, or use Form link to collect a client’s weight, ratings and review together. Preview form shows a sample without saving.","Neha’s form","weekly","neha"],
-    ["progress","Riya’s progress","Each point on the chart shows a weekly weight. Scroll down for meal photos, notes and coach feedback."],
-    ["pending","Who needs a call?","Review Mihir and Kavita. Admin alerts appear first, followed by team leader alerts. Look under Earlier follow-ups for unfinished tasks from past days."],
-    ["team","Compare coaches","Compare pending reviews, average response times and support ratings. Switch between daily and weekly results."],
-    ["reports","Weekly report","Compare this week’s weights with last week’s. Select a count to find missing check-ins or ratings of 1–3. Excel and PDF include individual results."],
-    ["settings","Reminder schedule","Set deadlines for meals, coach feedback and weekly updates. Choose when to alert a team leader or admin about inactivity."],
-    ["live","Ask PDC AI","Select “Who should I call today?” to see which clients need a follow-up and why. You decide whom to call.","Ask PDC AI","ask"],
-  ];
-  function demoAvailable() {
-    return data.role==="admin" && ["riya","aarav","neha","mihir","kavita"]
-      .every(key=>rows.some(r=>r.c.id==="pdc-demo-v1-"+key));
-  }
-  function demoGuide() {
-    const step=demoSteps[ui.demoStep];
-    if(!step || !demoAvailable()) return "";
-    const [,heading,description,cta]=step;
-    return `<aside class="mon-demo" aria-label="Guided tour" tabindex="-1">
-      <div class="mon-bar"><h3>${ui.demoStep+1} / ${demoSteps.length} · ${e(heading)}</h3>
-      ${button('data-mon-walk="exit"',"Exit tour","mon-link")}</div>
-      <p>${e(description)}</p>
-      <div class="mon-actions">
-        ${ui.demoStep?button('data-mon-walk="back"',"Back"):""}
-        ${cta?button('data-mon-walk="open"',cta):""}
-        ${button('data-mon-walk="next"',ui.demoStep===demoSteps.length-1?"Finish":"Next","primary-button")}
-      </div></aside>`;
-  }
-  async function walk(action) {
-    if(!demoAvailable()) return;
-    if(action==="open") {
-      const [,,,,type,key]=demoSteps[ui.demoStep];
-      if(type==="ask") return window.askPdc(data);
-      return window.openCheckin("pdc-demo-v1-"+key,type,data.date,data,type==="meal"?"morning":"");
-    }
-    // Reopen the sample day when someone runs this walkthrough at a later date.
-    if(action==="start" && data.date!=="2026-12-30" && data.today>="2026-12-30") {
-      ui.priorDate=ui.selectedDate;
-      ui.selectedDate=data.today==="2026-12-30"?"":"2026-12-30";
-      await refresh();
-      if(!data || !demoAvailable()) return;
-    }
-    let index=action==="start"?0:action==="exit"?-1:ui.demoStep+(action==="back"?-1:1);
-    const target=demoSteps[index];
-    if(!target) index=-1;
-    ui.demoStep=index;
-    ui.client="pdc-demo-v1-riya";
-    ui.period=target && ["team","reports"].includes(target[0])?"weekly":"daily";
-    ui.groupBy="coach";
-    navigate(target?.[0]||"live",true);
-    if(!target && Object.hasOwn(ui,"priorDate")) {
-      ui.selectedDate=ui.priorDate;
-      delete ui.priorDate;
-      await refresh();
-    }
-    const guide=root.querySelector(".mon-demo");
-    if(guide) {
-      guide.focus({preventScroll:true});
-      guide.scrollIntoView({block:"start",behavior:"instant"});
-    }
-  }
   function render() {
     if (!allowed(ui.tab)) ui.tab="live";
-    if (!demoAvailable()) ui.demoStep=-1;
-    const total = rows.reduce((n,r)=>n+r.c.alerts.length,0)+(data.followups?.length||0);
+    const scope=reportRows();
+    const ids=new Set(scope.map(r=>r.c.id));
+    const total=scope.reduce((n,r)=>n+r.c.alerts.length,0)+(data.followups||[]).filter(f=>ids.has(f.clientId)).length;
     const top=`<div class="mon-bar mon-top"><div class="mon-actions"><h2>Client monitoring</h2>
         ${data.today!==data.date?button('data-mon-today title="Return to today"',"Today","mon-link"):""}</div>
       <div class="mon-actions mon-toolbar">
@@ -715,7 +679,6 @@
             <path d="M3 12a9 9 0 0 1 15.4-6.4L21 8M21 3v5h-5M21 12A9 9 0 0 1 5.6 18.4L3 16M3 21v-5h5"/>
           </svg>
         </button>
-        ${ui.demoStep===-1 && demoAvailable() ? button('data-mon-walk="start" title="Start the guided tour"',"Demo"):""}
         ${allowed("ai") ? button("data-mon-ai","Ask PDC AI","primary-button") : ""}
       </div></div>`;
     const menu = `<nav class="mon-tabs" aria-label="Monitoring tools">${Object.entries(tabs).filter(([key])=>
@@ -727,13 +690,22 @@
       (ui.tab==="live"?`<section id="monSummary" class="mon-panel" aria-labelledby="monSummaryTitle">
         <div class="mon-bar"><h3 id="monSummaryTitle">Client Dashboard</h3>${rows.length?coachSelect():""}</div>
         <div id="monSummaryBody"></div></section>`:"")+
-      (ui.tab==="pending"?'<div id="monitorReminders"></div>':"")+
+      (ui.tab==="pending"?'<details class="reminder-tools"><summary>Browser reminders</summary><div id="monitorReminders"></div></details>':"")+
       panel((rows.length ? tools():"")+'<div id="monResults" class="mon-stack"></div>')+
       (ui.tab==="pending"?'<div id="monLog"></div>':"")
       : ui.tab==="settings" ? settings() :
       ui.tab==="progress" ? (rows.length?progress():panel(noClients())) : report();
-    root.innerHTML=`<div class="mon-stack">${top}${menu}${demoGuide()}${content}</div>`;
+    root.dataset.tool=ui.tab;
+    root.innerHTML=`<div class="mon-stack">${top}${menu}${content}</div>`;
     if(isList) results();
+
+    if(ui.tab==="reports"){
+      const paths=[["pending","Actions"],["team","Performance"],["progress","Client"]];
+      const links=paths.filter(([key])=>allowed(key)).map(([key,label])=>button(`data-mon-path="${key}"`,label,"mon-link"));
+      if(canView("meetings")) links.push(button("data-mon-calendar","Meetings","mon-link"));
+      root.querySelector(".mon-report-bar").insertAdjacentHTML("beforeend",`<div class="report-links">${links.join("")}</div>`);
+    }
+    if(ui.tab==="progress" && previousList) root.querySelector(".mon-tabs").insertAdjacentHTML("afterend",button("data-mon-back","← Back to "+tabs[previousList.tab],"mon-link"));
     const review=root.querySelector(".mon-review");
     if(review) {
       window.lucide?.createIcons({root:review});
@@ -753,7 +725,14 @@
       metrics=lib;
       shift=lib.shift;
       if(id!==request) return;
-      if(data?.date !== snapshot.date) weightDrafts.clear();
+      if(data && data.date !== snapshot.date && weightDrafts.size) {
+        if(!confirm("Discard unsaved weights and load the new day?")) {
+          ui.selectedDate=data.date;
+          render();
+          return;
+        }
+        weightDrafts.clear();
+      }
       data=snapshot;
       for (const c of data.clients) {
         c.weightSummary??=metrics.weightSummary(c,data.date);
@@ -782,14 +761,27 @@
     if(filter) filter.value=ui.filter;
     results();
   }
-  function navigate(tab,inTour=false,keepScope=false) {
+  function navigate(tab,keepScope=false,priorFirst=false) {
     if (!allowed(tab)) return;
-    if(tab!=="weekly") weightDrafts.clear();
-    if(!inTour) {ui.demoStep=-1;delete ui.priorDate;}
+    const restore = ui.tab==="progress" && previousList?.tab===tab;
+    if(tab==="progress" && ["live","food","feedback","weekly","pending"].includes(ui.tab)){
+      const {tab,query,filter,page,priorPage,coach}=ui;
+      previousList={tab,query,filter,page,priorPage,coach,scroll:window.scrollY};
+    }
+    ui.priorFirst=priorFirst;
     ui.tab=tab;ui.priorPage=0;ui.reviewGroup="";ui.breakdown=false;
     ui.page=0;
-    if(!keepScope) {ui.query="";ui.coach="";}
+    if(!keepScope && tab!=="pending") ui.query="";
     ui.filter=tab==="live"?"tracked":"active";
+    if(restore) {
+      const {scroll,...saved}=previousList;
+      Object.assign(ui,saved);
+      previousList=null;
+      render();
+      window.scrollTo({top:scroll,behavior:"instant"});
+      return;
+    }
+    if(tab!=="progress") previousList=null;
     render();
     root.querySelector(`.mon-tabs [data-mon-tab="${tab}"]`)?.focus({preventScroll:true});
     if(root.getBoundingClientRect().top<0) root.scrollIntoView({block:"start",behavior:"instant"});
@@ -817,33 +809,44 @@
     ui.page=0;
     if(id==="monDate" && data) {
       if(!value || !ev.target.checkValidity()) {ev.target.value=data.date;return;}
-      ui.demoStep=-1;delete ui.priorDate;
+
       ui.selectedDate=value===data.today?"":value;ui.reviewGroup="";
       refresh().catch(err=>showToast(err.message));
     }
     if(id==="monCoach") {
       ui.coach=value;
-      if(ui.tab==="reports") {ui.reviewGroup="";render();}
+      if(["team","reports"].includes(ui.tab)) {ui.reviewGroup="";render();}
       else results();
     }
     if(id==="monFilter") setFilter(value);
-    if(id==="monClient") {ui.client=value;ui.demoStep=-1;render();}
+    if(id==="monClient") {ui.client=value;render();}
   });
   root.addEventListener("click",async ev=>{
     const b=ev.target.closest("button");
     if(!b||b.type==="submit"||b.disabled) return;
     const d=b.dataset;
     try {
-      if(d.monWalk) return await walk(d.monWalk);
       if("monToday" in d || "monRefresh" in d) {
-        if("monToday" in d) {ui.selectedDate="";ui.demoStep=-1;delete ui.priorDate;}
-        if("monRefresh" in d && weightDrafts.size) {
+        if(weightDrafts.size) {
           if(!confirm("Discard unsaved weights and reload this week's entries?")) return;
           weightDrafts.clear();
         }
+        if("monToday" in d) ui.selectedDate="";
         await refresh();
-      } else if(d.monTab) navigate(d.monTab);
-      else if("monWeekly" in d) {ui.period="weekly";ui.query="";navigate("reports",false,true);}
+      } else if("monCalendar" in d && canView("meetings")) switchView("view-meetings");
+      else if("monMore" in d) {
+        const open=b.closest("tr").classList.toggle("expanded");
+        b.setAttribute("aria-expanded",String(open));
+        b.textContent=open?"Less":"Details";
+      }
+      else if("monBack" in d && previousList) navigate(previousList.tab);
+      else if("monMetrics" in d) {
+        showMetrics=!showMetrics;
+        b.setAttribute("aria-expanded",String(showMetrics));
+        b.textContent=showMetrics?"Hide details":"Photos & weekly";
+      }
+      else if(d.monTab || d.monPath) navigate(d.monTab || d.monPath);
+      else if("monWeekly" in d) {ui.period="weekly";ui.query="";navigate("reports",true);}
       else if(d.monReview || "monCollapse" in d) {
         const key=d.monReview || ui.reviewGroup;
         ui.reviewGroup=key===ui.reviewGroup?"":key;
@@ -852,7 +855,10 @@
         root.querySelector(`[data-mon-review="${key}"]`)?.focus({preventScroll:true});
         root.querySelector("#monReviewClients")?.scrollIntoView({block:"nearest"});
       }
-      else if("monOverdue" in d) navigate("pending",false,true);
+      else if("monOverdue" in d) {
+        navigate("pending",true,true);
+        root.querySelector(".mon-prior")?.scrollIntoView({block:"start",behavior:"instant"});
+      }
       else if(d.monFilter) {
         setFilter(d.monFilter);
         const first=root.querySelector("#monResults .mon-matrix tbody tr, #monResults .mon-empty");
@@ -865,8 +871,8 @@
       else if(d.monEdit && canEdit(d.monEdit)) window.openCheckin(d.clientId,d.monEdit,d.date,data,d.slot);
       else if("monAdd" in d) openNewClient();
       else if("monClear" in d) {ui.query="";ui.coach="";ui.filter="all";ui.page=0;render();}
-      else if(d.monPrior) {ui.priorPage+=Number(d.monPrior);render();}
-      else if(d.monPage) {ui.page+=Number(d.monPage);render();}
+      else if(d.monPrior) {ui.priorPage+=Number(d.monPrior);render();root.querySelector(".mon-prior")?.scrollIntoView({behavior:"instant"});}
+      else if(d.monPage) {ui.page+=Number(d.monPage);render();root.querySelector("#monResults,#monReviewClients")?.scrollIntoView();}
       else if(d.monDays) {ui.days=Number(d.monDays);ui.page=0;await refresh();}
       else if(d.monPeriod) {ui.period=d.monPeriod;ui.reviewGroup="";ui.page=0;render();}
       else if(d.monGroup) {ui.groupBy=d.monGroup;render();}
@@ -943,7 +949,7 @@
   });
   window.monitorReset=()=>{
     weightDrafts.clear();
-    request++; data=null; rows=[]; people=null; ui=defaults();
+    previousList=null;showMetrics=false;request++; data=null; rows=[]; people=null; ui=defaults();
     root.removeAttribute("aria-busy");root.replaceChildren();
   };
   window.setInterval(()=>{

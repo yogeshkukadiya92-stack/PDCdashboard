@@ -728,3 +728,96 @@
   #view-monitor .mon-weekly-table tr.mon-frozen td:is(:nth-child(2),:nth-child(3))::before { display:none; }
   #view-monitor .mon-weight-edit input { font-size:16px; }
 }
+
+/* Keep daily actions visible and move secondary metrics behind a disclosure on phones. */
+#view-monitor .mon-review b { flex:none; white-space:nowrap; }
+#view-monitor .week-summary { --cols:2; }
+#view-monitor [data-mon-metrics] { display:none; }
+#view-monitor .mon-prior { scroll-margin-top:12px; }
+#view-monitor .mon-prior summary, .client-bucket > summary { cursor:pointer; padding:12px 0; font-weight:650; }
+#view-monitor .mon-prior { padding:10px; border-radius:10px; background:#f2f8f5; }
+body.auth-pending #loginScreen { display:none; }
+body.auth-pending::before { content:"Opening PDC…"; display:grid; min-height:80vh; place-items:center; color:#126354; font-weight:650; }
+@media (max-width: 700px) {
+  #view-monitor [data-mon-metrics] { display:block; min-height:36px; justify-self:start; }
+  #view-monitor [data-mon-metrics][aria-expanded=false] + .mon-received { display:none; }
+  #view-monitor .mon-counts { grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
+  #view-monitor .mon-counts button { display:flex; flex-direction:column; justify-content:space-between; align-items:center; text-align:center; gap:2px; padding:5px 1px; background:#f4f8f6; border-radius:7px; }
+  #view-monitor .mon-counts strong { font-size:21px; }
+  #view-monitor .mon-quick { display:grid; grid-template-columns:1fr 1fr; gap:2px; }
+  #view-monitor .mon-quick .mon-link { min-height:38px; margin:0; text-align:center; background:#eff7f4; }
+  #view-monitor .mon-tabs button { min-height:38px; }
+  #view-monitor .mon-matrix .mon-plan-dates { display:none; }
+  #view-monitor .mon-matrix .mon-client-controls button { min-height:32px; }
+  #view-monitor .mon-matrix .mon-name { min-height:34px; }
+  #view-monitor .mon-matrix .mon-status { min-height:36px; }
+  #view-monitor .mon-live-filters { grid-template-columns:minmax(0,1fr) minmax(0,1.26fr); }
+  #view-monitor .mon-filters input, #view-monitor .mon-filters select { min-height:40px; }
+  #view-monitor .review-legend { grid-template-columns:1fr; }
+  #view-clients .action-button { min-width:36px; min-height:38px; }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback],[data-tool=reports],[data-tool=team]) .mon-table:not(:where(#monReviewClients *)) {
+    max-height:none; border:0;
+  }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback],[data-tool=reports],[data-tool=team]) .mon-table:not(:where(#monReviewClients *)) :is(table,tbody) {display:block}
+  #view-monitor:is([data-tool=pending],[data-tool=feedback],[data-tool=reports],[data-tool=team]) .mon-table:not(:where(#monReviewClients *)) thead {
+    position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden;
+  }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback],[data-tool=reports],[data-tool=team]) .mon-table:not(:where(#monReviewClients *)) tbody tr {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border:1px solid var(--line); border-radius:9px; padding:6px; margin-bottom:7px;
+  }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback],[data-tool=reports],[data-tool=team]) .mon-table:not(:where(#monReviewClients *)) tbody tr td {
+    position:static; min-width:0; width:auto; max-width:none; padding:5px; border:0; overflow-wrap:anywhere; white-space:normal;
+  }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback],[data-tool=reports],[data-tool=team]) .mon-table:not(:where(#monReviewClients *)) tbody td:not(:first-child)::before {
+    display:block; content:attr(data-col); color:var(--m-muted); font-size:12px;
+  }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback],[data-tool=reports],[data-tool=team]) .mon-table:not(:where(#monReviewClients *)) tbody td:is(:first-child,[colspan],[data-col="Follow-up"]) {
+    grid-column:1/-1; font-weight:650; background:#f4f8f6;
+  }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback]) td:last-child button { min-height:40px; }
+}
+#view-monitor [data-mon-more] { display:none; }
+#view-monitor .report-links { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; margin-top:5px; }
+#view-monitor .report-links button, #view-monitor .reminder-tools summary { min-height:36px; font-size:13px; padding:8px 3px; cursor:pointer; }
+
+@container monitoring (max-width:595px) {
+  #view-monitor .mon-matrix tr:not(.expanded,.mon-frozen) :is(td:nth-child(n+5):nth-child(-n+10),.mon-client-controls button:not([data-mon-more])) {display:none}
+  #view-monitor .mon-matrix .mon-client-controls [data-mon-more] { display:inline-flex; align-items:center; justify-content:center; min-height:40px; width:100%; background:#edf6f3; border-radius:8px; }
+  #view-monitor .mon-matrix tr.expanded .mon-plan-dates { display:block; }
+  #view-monitor .mon-matrix .mon-client-controls { justify-items:stretch; }
+  #view-monitor .mon-matrix tbody tr td:first-child { padding:3px 8px; }
+  #view-monitor .mon-matrix tbody td:last-child { padding:3px 6px; }
+  #view-monitor .mon-quick [data-mon-weekly]:nth-child(odd) { grid-column:1/-1; }
+  #view-monitor .mon-counts strong { white-space:nowrap; }
+  #view-monitor #monSummary .mon-bar { grid-row:1; }
+  #view-monitor .mon-stack { gap:6px; }
+  #view-monitor .mon-tabs { position:sticky; top:0; z-index:5; background:white; }
+  #view-monitor :is(.mon-prior,#monReviewClients,#monResults,button,input,select) {scroll-margin-top:104px;}
+  #view-monitor .mon-prior summary {scroll-margin-top:104px}
+}
+@media(max-width:700px) {
+  #view-monitor:is([data-tool=pending],[data-tool=feedback]) .mon-table tbody tr:has(td[data-col="Action"]) td:first-child { grid-column:1; }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback]) .mon-table tbody td[data-col="Action"] { grid-area:1/2; align-self:center; text-align:right; }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback]) .mon-table tbody tr td[data-col="Action"]::before { display:none; }
+  #view-monitor:is([data-tool=pending],[data-tool=feedback]) td[data-col="Action"] button { background:#08675c; color:white; border-radius:7px; padding-inline:12px; }
+}
+
+#operationsDock, .history-jumps { display:none; }
+@media screen and (max-width:700px) {
+  body.is-authenticated:has(.app-shell:not([hidden])) #operationsDock:not([hidden]) {
+    position:fixed; z-index:12; bottom:0; left:0; right:0; display:flex;
+    background:#102820; padding:4px 6px calc(4px + env(safe-area-inset-bottom));
+  }
+  #operationsDock button { background:transparent; border:0; color:white; font-size:13px; min-height:44px; flex:1; }
+  #operationsDock button:last-child { color:#d7f267; }
+  body:has(#operationsDock:not([hidden])) .app-shell { padding-bottom:calc(76px + env(safe-area-inset-bottom)); }
+  html:has(#operationsDock) { scroll-padding-bottom:72px; }
+  #view-history .history-jumps { display:flex; gap:5px; }
+  #view-history .history-jumps button { flex:1; min-height:40px; }
+  #view-monitor .mon-quick [data-mon-weekly] { margin-left:0; }
+  #view-monitor .mon-quick [data-mon-overdue] { color:#904407; }
+  #view-monitor .mon-counts button { overflow-wrap:normal; }
+  #view-monitor .mon-matrix .mon-client-controls .mon-link { text-align:center; }
+  #view-monitor .mon-matrix .mon-client-controls button.mon-service-action { min-height:40px; }
+  #view-monitor .mon-matrix tr:not(.expanded,.mon-frozen) td:first-child .mon-plan-dates { display:none; }
+}

@@ -325,6 +325,11 @@ try {
   };
   const refreshButton = monitor.locator("[data-mon-refresh]");
   await refreshWeight(refreshButton);
+  await kg.fill("72.5");
+  await tab("reports");
+  await tab("weekly");
+  assert.equal(await kg.inputValue(),"72.5");
+  await kg.fill("");
   assert.equal((await saveKg(71.5)).completed, false);
   const share = surveyRow.locator("[data-mon-edit=share]");
   await share.click();

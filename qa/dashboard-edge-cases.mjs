@@ -30,6 +30,9 @@ try {
   await window.crmRefresh();
  });
  await page.getByRole('link',{name:'Clients',exact:true}).click();
+ await page.locator('#statusFilter').selectOption('Active');
+ assert.equal(await page.locator('#clientTable tr').first().locator('button.action-button svg').count(),3);
+ await page.locator('#statusFilter').selectOption('All');
  const row=page.locator('#clientTable tr').filter({hasText:'Audit No Phone'});
  await row.getByRole('button',{name:'Edit client',exact:true}).click();
  await page.locator('#notes').fill('Edited without inventing a phone number');
@@ -66,6 +69,7 @@ try {
  const missingPhone=page.locator('.nutritionist-client-card').filter({hasText:'Audit No Phone'});
  await missingPhone.getByText(/^No phone · /).waitFor();
  assert.equal(await missingPhone.getByRole('button',{name:'WhatsApp',exact:true}).count(),0);
+ await page.getByText(/^Archived clients \(/).click();
  await page.locator('.nutritionist-client-card').filter({hasText:'Audit Family A'}).getByRole('button',{name:'WhatsApp',exact:true}).waitFor();
  // Still guard stale records if the number is removed between rendering and opening.
  await page.evaluate(()=>sendNutritionistWhatsApp("audit-no-phone"));
@@ -97,6 +101,7 @@ try {
  await page.getByRole('link',{name:'Reminders',exact:true}).click();
  const bucket=page.locator('#clientBucketList .client-bucket-item').filter({hasText:'Audit Family B'});
  await bucket.getByRole('button',{name:'Move to Old',exact:true}).click();
+ await page.locator('#clientBucketList details > summary').click();
  await bucket.getByRole('button',{name:'Move to Active',exact:true}).waitFor();
  await bucket.getByRole('button',{name:'Move to Active',exact:true}).click();
  await bucket.getByRole('button',{name:'Move to Old',exact:true}).waitFor();
