@@ -115,7 +115,7 @@ function format(key,value) {
   return value.toLocaleString("en-IN");
 }
 const select=(id,label,values,selected)=>`<select aria-label="${label}" id="${id}">
-  ${Object.entries(values).map(([key,name])=>`<option value="${key}" ${key===selected?"selected":""}>${name}</option>`).join("")}
+  ${Object.entries(values).map(([key,name])=>`<option value="${escapeHtml(key)}" ${key===selected?"selected":""}>${escapeHtml(name)}</option>`).join("")}
 </select>`;
 
 // Keep exact amounts on non-round values and provide the full INR amount on hover.
@@ -212,6 +212,12 @@ function breakdownPanels(report,active,drills,month,lp) {
 // Every status, metric and detail uses the same isolated set of records.
 export function mountSalesOverview(root,state,ui,onGroup) {
   const drills=[];
+  const canFilter = state.lp || ["admin", "teamleader"].includes(state.user?.role);
+  const people = canFilter
+    ? state.users.filter(user => user.role === "salesperson").sort((a,b) => a.name.localeCompare(b.name))
+    : [];
+  const owners = Object.fromEntries([["", "All salespeople"], ...people.map(({id,name}) => [id,name])]);
+  if (!Object.hasOwn(owners, ui.owner)) ui.owner = "";
   let report;
   function updateSelection(move=false) {
     const status=report.breakdown.status.find(item=>item.key===ui.status);
@@ -232,7 +238,7 @@ export function mountSalesOverview(root,state,ui,onGroup) {
   }
   function render(keepToolbar=false) {
     drills.length=0;
-    report=salesSummary(state,dateRange(ui.period,ui.month));
+    report=salesSummary(state,{...dateRange(ui.period,ui.month),owner:ui.owner});
     const metric = key=>{
       const enabled=report.groups?.[key]?.length;
       const description=key==="pendingLeads"?"Not yet contacted":key==="newLeads"?"Received in selected period":
@@ -250,6 +256,7 @@ export function mountSalesOverview(root,state,ui,onGroup) {
         <b>${state.lp ? "CFL · LP" : "PDC CRM"}</b>
         ${select("salesPeriod","Overview period",periods,ui.period)}
         ${ui.month ? monthInput("salesMonth",ui.month) : ""}
+        ${people.length ? select("salesOwner","Overview salesperson",owners,ui.owner) : ""}
         ${select("salesJump","Jump to report",{"":"Jump to…",...(state.lp ? {leadStatus:reportNames.leadStatus,salespersonPerformance:reportNames.salespersonPerformance} : reportNames),salesLeads:state.lp ? "LP leads" : "PDC leads"},"")}
         <small>${ui.month ? "Status by lead creation date · Activity by event date (IST)" :
           "Current lead status · Activity in IST"}</small>
@@ -274,6 +281,12 @@ export function mountSalesOverview(root,state,ui,onGroup) {
       event.target.value="";
       target?.focus({preventScroll:true});
       target?.scrollIntoView({block:"start"});
+      return;
+    }
+    if (id==="salesOwner") {
+      ui.owner=value;
+      ui.drill=ui.key=ui.status="";
+      render(true);
       return;
     }
     if (id!=="salesPeriod") return;

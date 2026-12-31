@@ -177,7 +177,7 @@
         control.innerHTML = options(names, selected);
       }
       const canSeeCRM = canView("crm"), canSeeReports = canView("sales-reports");
-      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js?v=lp2");
+      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js?v=owner1");
       permissions();
       render();
       if (canSeeCRM || canSeeReports) renderCRM();
@@ -330,6 +330,7 @@
     if (salesView.user !== state.user.id) {
       salesView.source = state.lpEnabled ? "lp" : "pdc"; salesOverview.setPeriod(salesView,state.lpEnabled ? "all" : "month");
       salesView.user = state.user.id;
+      salesView.owner = "";
       el.replaceChildren();
       document.querySelector("#view-sales-reports").replaceChildren();
     }
@@ -423,8 +424,13 @@
     const title = panel.querySelector("#salesLeadsTitle");
     const heading = salesView.source==="lp" ? "CFL · LP leads" : "PDC leads";
     title.textContent = monthLeadIds ? heading + " · " + salesOverview.monthLabel(salesView.month) : heading;
+    const owner = panel.querySelector("#crmOwner");
+    if (owner && (salesView.owner || owner.disabled)) {
+      owner.disabled = Boolean(salesView.owner);
+      owner.value = salesView.owner;
+    }
     selected.hidden = !selectedLeadIds;
-    panel.querySelector(".crm-page-heading small")?.toggleAttribute("hidden",!!selectedLeadIds || !!monthLeadIds);
+    panel.querySelector(".crm-page-heading small")?.toggleAttribute("hidden",!!selectedLeadIds || !!monthLeadIds || !!salesView.owner);
     selected.replaceChildren();
     if (selectedLeadIds) {
       const statusPicker = salesView.status
@@ -440,7 +446,7 @@
         document.querySelector("#crmSearch").focus({preventScroll:true});
       };
       if (move) {
-        for (const control of panel.querySelectorAll(".crm-filters :is(input,select)")) control.value = "";
+        for (const control of panel.querySelectorAll(".crm-filters :is(input,select):not(:disabled)")) control.value = "";
       }
     }
     filterLeads();
@@ -452,7 +458,7 @@
   let leadPage = 0;
   function filterLeads(page = 0) {
     const q = (document.querySelector("#crmSearch")?.value || "").trim().toLowerCase(),
-      person = document.querySelector("#crmOwner")?.value || "",
+      person = salesView.owner ? (selectedLeadIds ? "" : salesView.owner) : document.querySelector("#crmOwner")?.value || "",
       service = document.querySelector("#crmService").value,
       stage = document.querySelector("#crmStage").value,
       follow = document.querySelector("#crmFollow")?.value;
@@ -646,13 +652,12 @@
       [reports,analytics] = result;
     }
     const t = analytics.totals;
-    // The reports API returns all-date workload. Monthly uses the same lead IDs as
-    // Complete Lead Status, narrowed further by the detailed report filters.
+    // The reports API returns all-date workload. Apply the month and the report’s own filters.
     if (month && canView("crm")) {
       const dueByOwner = new Map();
       t.unworked = t.overdue = 0;
       for (const lead of data.leads) {
-        if (!monthLeadIds.has(lead.id) || closed(lead) ||
+        if (!day(lead.createdAt).startsWith(month + "-") || closed(lead) ||
             (person && lead.assignedTo !== person) ||
             (serviceId && lead.serviceId !== serviceId) ||
             (source && lead.source !== source)) continue;
@@ -1486,6 +1491,7 @@
         const source=action==="source-lp" ? "lp" : "pdc";
         if (source===salesView.source) return;
         salesView.source=source;
+        salesView.owner="";
         salesOverview.setPeriod(salesView,source==="lp" ? "all" : "month");
         reportTab="salespeople";
 

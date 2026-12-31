@@ -69,6 +69,22 @@ try {
      assert.match(await page.locator("#crmPageCount").innerText(),/1–50 of 51/);
    }
  }
+ const overviewOwner = page.getByRole("combobox",{name:"Overview salesperson"});
+ const totalCalls = page.locator('#salesOverview [data-sales-key="totalCalls"] strong');
+ await overviewOwner.selectOption({label:"Rep"});
+ assert.equal(await totalCalls.innerText(),"2");
+ assert.doesNotMatch(await page.locator("#salesPeople thead").innerText(),/Second rep/);
+ assert.match(await list.innerText(),/Scoped lead/);
+ assert.doesNotMatch(await list.innerText(),/Extra lead/);
+ await page.locator('#salesOverview button[data-sales-key="totalCalls"]').click();
+ assert.match(await page.locator("#salesResultCount").innerText(),/^1 lead$/);
+ await overviewOwner.selectOption({label:"Second rep"});
+ assert.equal(await totalCalls.innerText(),"0");
+ assert.match(await page.locator("#crmPageCount").innerText(),/1–50 of 51/);
+ assert.doesNotMatch(await list.innerText(),/Scoped lead/);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await overviewOwner.selectOption("");
+ assert.match(await page.locator("#crmPageCount").innerText(),/1–50 of 52/);
  await page.locator("#salesJump").selectOption("salesLeads");
  assert.equal(await page.evaluate(()=>document.activeElement.id),"salesLeadsTitle");
  await page.getByRole("link",{name:"Sales Reports"}).click();

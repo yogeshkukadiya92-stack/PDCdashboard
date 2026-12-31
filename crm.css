@@ -589,6 +589,7 @@ body[data-role="nutritionist"] #addPaymentButton { display: none; }
 }
 .sales-toolbar select, .sales-month {
   width: auto;
+  max-width: 100%;
   min-height: 30px;
   padding: 4px 7px;
   font-weight: 600;
