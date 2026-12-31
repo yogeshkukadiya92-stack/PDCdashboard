@@ -1,3 +1,4 @@
+import { createZohoBooks } from "./zoho-books.js";
 import {readLP,lpReports} from "./cfl-lp.js";
 import { createMonitoring } from "./monitoring-api.js";
 import { can, effectivePages, pageCatalog, validatePages } from "./access-policy.js";
@@ -30,6 +31,7 @@ import {
   callDuration,
   analyticsReport,
   validDate,
+  istDay,
 } from "./crm-domain.js";
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.DATA_DIR || path.join(root, "data");
@@ -352,7 +354,9 @@ function teamRoster() {
   }));
 }
 function nutritionistClient(c,u) {
-  if (can(u,"history")) return c;
+  if (can(u,"history")) return {
+    ...c, payments: c.payments?.map(({ cash, ...payment }) => payment),
+  };
   // A schedule can show meeting dates without the private notes and weigh-ins.
   const {id,name,phone,startDate,endDate,planMonths,serviceName,nutritionist,status,lifecycle,
     serviceAmount,receivedAmount,paymentMode,meetingDate,followUpDate} = c;
@@ -369,11 +373,16 @@ function snapshot(u) {
       services: [], nutritionists: [], activities: [], clients: [], audit: [],
     };
     if (finance) {
-      const ledger = can(u,"installments");
-      if (ledger || can(u,"payments")) view.clients = rows("clients").map(c => ledger ? financeClient(c) : {
-        id:c.id, name:c.name, serviceAmount:c.serviceAmount, receivedAmount:c.receivedAmount,
-        paymentMode:c.paymentMode, paymentCount:c.payments?.length ?? (c.receivedAmount > 0 ? 1 : 0),
-      });
+      if (can(u,"installments")) view.clients = rows("clients").map(financeClient);
+      else if (can(u,"payments")) view.clients = rows("clients").map(c => ({
+        id: c.id, name: c.name, serviceAmount: c.serviceAmount, receivedAmount: c.receivedAmount,
+        paymentMode: c.paymentMode,
+        collectionEntries: receiptEntries(c).map(({ id, date, amount, mode, note, cash }) => ({
+          id, date, amount, mode,
+          note: ["Opening received amount", "Adjustment (Added)", "Adjustment (Reduced)"].includes(note) ? note : "",
+          ...(cash && { cash: { holder: cash.holder, deposit: cash.deposit } }),
+        })),
+      }));
       view.purchases = [];
       view.commissions = [];
       if (can(u,"purchases")) {
@@ -540,23 +549,56 @@ function financeClient(c) {
   return { id, name, startDate, endDate, planMonths, serviceAmount, receivedAmount, payments, paymentMode, revision };
 }
 
-function recordInstallment(u, b) {
+const indiaDate = () => istDay(new Date());
+
+function receiptEntries(c) {
+  if (Array.isArray(c.payments)) return c.payments.map((payment, index) => ({
+    ...payment,
+    id: payment.id || `legacy-${index}`,
+    date: payment.date || c.startDate,
+    mode: payment.mode || c.paymentMode || "Unknown",
+    amount: Number(payment.amount || 0),
+    note: payment.note || "",
+  }));
+  return Number(c.receivedAmount) > 0 ? [{
+    id: "opening", date: c.startDate, mode: c.paymentMode || "Unknown",
+    amount: Number(c.receivedAmount), note: "Opening received amount",
+  }] : [];
+}
+
+function paymentClient(b) {
   const c = record("clients", String(b.clientId));
   if (!c) fail("Client not found.", 404);
   if ((c.revision || 0) !== b.revision) fail("Client changed. Refresh and retry.", 409);
-  if (!validDate(b.date) || !["Online", "Cash", "Card", "UPI"].includes(b.mode))
-    fail("Choose a date and payment mode.");
-  const amount = Number(b.amount);
-  const received = Number(c.receivedAmount || 0);
-  if (!Number.isFinite(amount) || amount <= 0 || !Number.isInteger(amount) ||
-      amount + received > Number(c.serviceAmount || 0)) fail("Check the payment amount.");
-  if (!Array.isArray(c.payments)) {
-    c.payments = received ? [{ id: randomUUID(), date: c.startDate, mode: c.paymentMode,
-      amount: received, note: "Opening received amount" }] : [];
-  }
-  c.payments.push({ id: randomUUID(), date: b.date, mode: b.mode, amount, note: String(b.note || "").slice(0, 1000) });
-  c.receivedAmount = received + amount;
+  c.payments = receiptEntries(c);
   c.revision = (c.revision || 0) + 1;
+  return c;
+}
+
+function cashHolder(u, value) {
+  const holder = typeof value === "string" ? value.trim() : "";
+  if (!holder || holder.length > 120) fail("Enter the name of the person holding the cash (up to 120 characters).");
+  return { holder, recordedBy: u.name, recordedAt: now() };
+}
+
+function isCashReceipt(p) {
+  return String(p.mode).trim().toLowerCase() === "cash" && Number(p.amount) > 0 && (Boolean(p.cash) || !/^Adjustment \(/.test(p.note || ""));
+}
+
+function recordInstallment(u, b) {
+  const c = paymentClient(b);
+  if (!validDate(b.date) || !["Online", "Cash", "Card", "UPI", "Bank Transfer"].includes(b.mode))
+    fail("Choose a date and payment mode.");
+  if (b.mode === "Cash" && b.date > indiaDate()) fail("Cash receipt date cannot be in the future.");
+  const amount = Number(b.amount);
+  const paise = Math.round(amount * 100);
+  const received = Math.round(Number(c.receivedAmount || 0) * 100);
+  if (!Number.isSafeInteger(paise) || paise <= 0 || Math.abs(amount * 100 - paise) > 0.00001 ||
+      paise + received > Math.round(Number(c.serviceAmount || 0) * 100)) fail("Check the payment amount.");
+  const cash = b.mode === "Cash" ? cashHolder(u, b.holder) : undefined;
+  c.payments.push({ id: randomUUID(), date: b.date, mode: b.mode, amount: paise / 100,
+    note: String(b.note || "").slice(0, 1000), ...(cash && { cash }) });
+  c.receivedAmount = (received + paise) / 100;
   transaction(() => {
     put("clients", c);
     const sale = rows("sales").find(s => s.clientId === c.id);
@@ -565,6 +607,71 @@ function recordInstallment(u, b) {
   });
   return financeClient(c);
 }
+
+function updateCashReceipt(u, b) {
+  const c = paymentClient(b);
+  const payment = c.payments.find(p => p.id === b.paymentId);
+  if (!payment || !isCashReceipt(payment)) fail("Cash receipt not found.", 404);
+  if (payment.cash?.deposit) fail("This receipt is already deposited.", 409);
+  const cash = cashHolder(u, b.holder);
+  if (b.action === "deposit") {
+    if (!validDate(b.date) || b.date > indiaDate() ||
+        (payment.note !== "Opening received amount" && validDate(payment.date) && b.date < payment.date))
+      fail("Enter a deposit date between the receipt date and today.");
+    const reference = typeof b.reference === "string" ? b.reference.trim() : "";
+    if (!reference || reference.length > 200) fail("Enter a bank deposit reference up to 200 characters.");
+    cash.deposit = { date: b.date, reference, recordedBy: u.name, recordedAt: now() };
+  } else if (b.action !== "holder") {
+    fail("Choose a cash receipt action.");
+  }
+  payment.cash = { ...cash, history: [
+    ...(payment.cash?.history || []),
+    ...(payment.cash ? [{
+      holder: payment.cash.holder, recordedBy: payment.cash.recordedBy, recordedAt: payment.cash.recordedAt,
+    }] : []),
+  ] };
+  transaction(() => {
+    put("clients", c);
+    audit(u, cash.deposit ? "cash_deposited" : "cash_holder_recorded", payment.id);
+  });
+  return financeClient(c);
+}
+
+function validateImportedCash(payment) {
+  const cash = payment.cash;
+  const validCustody = entry => entry && typeof entry.holder === "string" &&
+    entry.holder.trim().length > 0 && entry.holder.length <= 120 &&
+    typeof entry.recordedBy === "string" && Number.isFinite(Date.parse(entry.recordedAt));
+  const deposit = cash?.deposit;
+  if (!isCashReceipt(payment) || !validCustody(cash) ||
+      !Array.isArray(cash.history || []) || (cash.history || []).some(entry => !validCustody(entry)) ||
+      (deposit && (!validDate(deposit.date) || deposit.date > indiaDate() ||
+        typeof deposit.reference !== "string" || !deposit.reference.trim() || deposit.reference.length > 200 ||
+        typeof deposit.recordedBy !== "string" || !Number.isFinite(Date.parse(deposit.recordedAt)))))
+    fail("Invalid cash receipt in client backup.");
+}
+
+function protectCashReceipts(existing, incoming) {
+  const tracked = receiptEntries(existing || {}).filter(p => p.cash);
+  const byId = new Map(tracked.map(p => [p.id, p]));
+  const seen = new Set();
+  const payments = Array.isArray(incoming?.payments) ? incoming.payments : [];
+  for (const payment of payments) {
+    if (!payment) continue;
+    const prior = byId.get(payment.id);
+    if (!existing && payment.cash != null) validateImportedCash(payment);
+    if ((existing && !prior && payment.cash != null) || (prior &&
+        (seen.has(prior.id) || ["date", "mode", "amount", "note"].some(key => payment[key] !== prior[key]) ||
+        JSON.stringify(payment.cash) !== JSON.stringify(prior.cash))))
+      fail("Use Payments to manage tracked cash receipts.", 409);
+    if (prior) seen.add(prior.id);
+  }
+  if (seen.size !== tracked.length) fail("Tracked cash receipts must be retained.", 409);
+}
+
+const zohoBooks = createZohoBooks({
+  db, fail, getClient: id => record("clients", id), getReceipts: receiptEntries, audit,
+});
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
@@ -683,11 +790,36 @@ const server = http.createServer(async (req, res) => {
           fail("CFL LP feed unavailable. Check the read-only connection.", 503);
         }
       }
-      if (p === "/api/state" && req.method === "GET") return json(snapshot(u));
+      if (p === "/api/state" && req.method === "GET") {
+        const state = snapshot(u);
+        if (can(u, "installments")) {
+          state.zohoBooks = { configured: zohoBooks.configured, documents: zohoBooks.list() };
+        }
+        return json(state);
+      }
+      if (p === "/api/finance/zoho-invoice-pdf" && req.method === "GET") {
+        requirePage(u, "installments");
+        const { pdf, filename } = await zohoBooks.invoicePdf(url.searchParams.get("reference"));
+        res.writeHead(200, {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        return res.end(pdf);
+      }
+      if (p === "/api/finance/zoho-document" && req.method === "POST") {
+        requirePage(u, "installments");
+        return json(await zohoBooks.create(u, await body(req)));
+      }
       if (p === "/api/finance/installment" && req.method === "POST") {
-        if (u.role !== "finance") fail("Finance account required.", 403);
         requirePage(u,"installments");
         return json(recordInstallment(u, await body(req)));
+      }
+      if (p === "/api/finance/cash-receipt" && req.method === "POST") {
+        requirePage(u,"payments");
+        requirePage(u,"installments");
+        return json(updateCashReceipt(u, await body(req)));
       }
       if (await calendar.route(req, url, u, json, res)) return;
       if (p === "/api/meetings" || p.startsWith("/api/meetings/"))
@@ -1236,6 +1368,8 @@ const server = http.createServer(async (req, res) => {
               c.meetingDate = existing.meetingDate;
               c.followUpDate = existing.followUpDate;
             }
+            protectCashReceipts(existing, c);
+            if (existing) zohoBooks.protectReceipts(existing, c);
             meetings.protectBookings(existing,c);
             put("clients", monitoring.reconcileClient(
               { ...c, revision: (existing?.revision || 0) + 1 }, existing, u,
@@ -1249,6 +1383,8 @@ const server = http.createServer(async (req, res) => {
           }
           for (const item of b.deleted) {
             const existing = record("clients", item.id);
+            protectCashReceipts(existing, null);
+            if (existing) zohoBooks.protectReceipts(existing, null);
             meetings.protectBookings(existing,null);
             if (existing && (existing.revision || 0) !== (item.revision || 0))
               fail("Client was changed by another user. Refresh first.", 409);
@@ -1284,6 +1420,7 @@ const server = http.createServer(async (req, res) => {
               (c.phone != null && typeof c.phone !== "string")
             )
               fail("Invalid client backup.");
+            protectCashReceipts(null, c);
             meetings.protectBookings(null,c);
             put("clients", monitoring.reconcileClient(c, null, u));
           }

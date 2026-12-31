@@ -157,6 +157,7 @@
       if (state?.lpEnabled && !next.lpEnabled) window.resetCRMAccess();
       state = next;
       currentUser = state.user;
+      zohoState = state.zohoBooks || { configured: false, documents: [] };
       clients = state.clients.map(normalizeClient);
       document.querySelector("#clientServiceSuggestions").innerHTML = state.services
         .filter((s) => s.active)

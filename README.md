@@ -186,3 +186,7 @@ See [Operations guide](docs/OPERATIONS-GUIDE.md) for Excel import, automatic ass
 In the CFL PostgreSQL database that stores leads and CallFlow records in public.app_state, apply [docs/cfl-lp.sql](docs/cfl-lp.sql) as the table owner. Provision a dedicated login with CONNECT on the database, USAGE on public and SELECT on public.pdc_lp_feed only. Verify that the login cannot read app_state. Store its private network connection string in the PDC server secret CFL_LP_DATABASE_URL. Never use the CFL application owner login. Redeploy PDC after configuring the secret.
 
 Admins can open CFL · LP only in CRM or Sales reports. Each open or Refresh reads one current snapshot. No CFL data is written to PDC tables. The view excludes multi-tag leads, ambiguous IDs and unmatched calls. The exclusive LP workshop scope is evaluated at read time, so removing LP also removes the associated call history from the view. The call count covers retained CallFlow and imported call records, not notes or payment data. Compare the same IST range against CFL before relying on live totals.
+
+## Zoho Books
+
+PDC installments can create Zoho Books invoice or estimate drafts. See the [Zoho Books setup guide](docs/ZOHO-BOOKS-SETUP.md).

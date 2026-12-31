@@ -1,3 +1,4 @@
+let zohoState = { configured: false, documents: [] };
 const sheetUrlStorageKey = "pdc-dashboard-sheet-web-app-url";
 const authStorageKey = "pdc-dashboard-authenticated";
 const authSessionKey = "pdc-dashboard-session-authenticated";
@@ -122,6 +123,7 @@ function applyAuthState() {
     window.resetCRMAccess?.();
     clients = [];
     clientServerSnapshot = [];
+    zohoState = { configured: false, documents: [] };
     selectedClientId = "";
     elements.paymentForm.reset();
     elements.searchInput.value = "";
@@ -131,6 +133,7 @@ function applyAuthState() {
     document.querySelector("#signedInUser").textContent = "";
     render();
     document.querySelector("#crmDialog").close();
+    cashReceiptDialog.close();
     document.querySelector("#dashboardHome").hidden = true;
     document.querySelector(".sidebar").hidden = true;
     document.querySelector(".app-shell").hidden = true;
@@ -237,6 +240,10 @@ function mergeClientLists(existingClients, incomingClients) {
         "endDate", "meetingDate", "meetings", "followUpDate"]) incoming[key] = existing[key];
     }
     if (existing?.meetings?.some(m => m.time) && !client.meetings) incoming.meetings = existing.meetings;
+    if (existing?.payments?.some(payment => payment.cash)) {
+      incoming.payments = existing.payments;
+      incoming.receivedAmount = existing.receivedAmount;
+    }
     const merged = normalizeClient(incoming);
     byIdentity.set(merged.id, merged);
   });
@@ -283,7 +290,7 @@ function normalizeClient(client) {
     receivedAmount: Number(client.receivedAmount || 0),
     nutritionist: normalizeNutritionist(client.nutritionist || client.leader),
     lifecycle: lifecycleFor(client),
-    paymentMode: client.paymentMode || "Online",
+    paymentMode: client.paymentMode || "Unknown",
     status: client.status || "Active",
     followUpDate: client.followUpDate || "",
     createdAt: client.createdAt || new Date().toISOString(),
@@ -304,23 +311,25 @@ function normalizeClient(client) {
 }
 
 function normalizePayments(client) {
-  if (Array.isArray(client.payments)) {
-    return client.payments.map((payment) => ({
-      id: payment.id || createId(),
+  const entries = client.payments ?? client.collectionEntries;
+  if (Array.isArray(entries)) {
+    return entries.map((payment, index) => ({
+      id: payment.id || `legacy-${index}`,
       date: payment.date || client.startDate,
       amount: Number(payment.amount || 0),
-      mode: payment.mode || client.paymentMode || "Online",
+      mode: payment.mode || client.paymentMode || "Unknown",
       note: payment.note || "",
+      ...(payment.cash && { cash: payment.cash }),
     }));
   }
 
   if (Number(client.receivedAmount || 0) <= 0) return [];
   return [
     {
-      id: createId(),
+      id: "opening",
       date: client.startDate,
       amount: Number(client.receivedAmount || 0),
-      mode: client.paymentMode || "Online",
+      mode: client.paymentMode || "Unknown",
       note: "Opening received amount",
     },
   ];
@@ -336,17 +345,19 @@ function formatCurrency(value) {
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    maximumFractionDigits: 0,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(Number(value || 0));
 }
 
 function formatDate(value) {
-  if (!value) return "-";
+  const date = new Date(`${value}T00:00:00`);
+  if (!value || Number.isNaN(date.getTime())) return "—";
   return new Intl.DateTimeFormat("en-IN", {
     day: "2-digit",
     month: "short",
     year: "numeric",
-  }).format(new Date(`${value}T00:00:00`));
+  }).format(date);
 }
 
 function dateDiffInDays(value) {
@@ -386,13 +397,12 @@ function toDateValue(date) {
 
 function receivedFor(client) {
   return (client.payments || []).reduce(
-    (sum, payment) => sum + Number(payment.amount || 0),
-    0,
-  );
+    (sum, payment) => sum + Math.round(Number(payment.amount || 0) * 100), 0,
+  ) / 100;
 }
 
 function pendingFor(client) {
-  return Math.max(Number(client.serviceAmount || 0) - receivedFor(client), 0);
+  return Math.max(Math.round(Number(client.serviceAmount || 0) * 100) - Math.round(receivedFor(client) * 100), 0) / 100;
 }
 
 function isServiceHeld(status) {
@@ -899,11 +909,88 @@ function renderClientBuckets() {
   `;
 }
 
+function zohoDocument(clientId, kind, paymentId = null) {
+  return zohoState.documents.find(entry => entry.clientId === clientId && entry.kind === kind &&
+    entry.paymentId === paymentId);
+}
+
+function zohoControl(client, kind, payment) {
+  if (!canView("installments")) return "";
+  const record = zohoDocument(client.id, kind, payment?.id);
+  if (record && !record.pending) {
+    const status = record.review ? "Review in Zoho Books" : record.status;
+    return `<span>Zoho ${kind} ${escapeHtml(record.number)} · ${formatCurrency(record.amount)} · ${escapeHtml(status)}</span>
+      ${kind === "invoice" && zohoState.configured ? `<button type="button" class="ghost-button small"
+        data-action="zoho-download-invoice" data-reference="${escapeHtml(record.reference)}"
+        aria-label="Download invoice ${escapeHtml(record.number)} PDF">Download PDF</button>` : ""}`;
+  }
+  if (!zohoState.configured) return kind === "estimate" ? '<small class="muted">Zoho Books setup pending</small>' : "";
+  if (!record && kind === "estimate" && client.serviceAmount <= 0) return "";
+  return `<button type="button" class="ghost-button small" data-action="zoho-document"
+    data-id="${escapeHtml(client.id)}" data-kind="${kind}" data-payment-id="${escapeHtml(payment?.id || "")}">
+    ${record?.pending ? "Check Zoho " + kind : "Create Zoho " + kind}
+  </button>`;
+}
+
+async function downloadZohoInvoice(button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const query = new URLSearchParams({ reference: button.dataset.reference });
+    const response = await fetch(`/api/finance/zoho-invoice-pdf?${query}`);
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(data?.error || "Unable to download the Zoho invoice.");
+    }
+    const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1];
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename || "Zoho-invoice.pdf";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function createZohoDocument(button) {
+  const { id, kind, paymentId } = button.dataset;
+  const client = clients.find(entry => entry.id === id);
+  const payment = client?.payments.find(entry => entry.id === paymentId);
+  if (!client || button.disabled || (kind === "invoice" && !payment)) return;
+  const key = paymentId || null;
+  const record = zohoDocument(id, kind, key);
+  const amount = kind === "invoice" ? payment.amount : client.serviceAmount;
+  if (!record?.pending && !confirm(`Create a Zoho Books ${kind} draft for ${client.name} for ${formatCurrency(amount)}?`)) return;
+  button.disabled = true;
+  try {
+    const saved = await api("/api/finance/zoho-document", { method: "POST", body: JSON.stringify({
+      clientId: id, kind, paymentId: key, amount: Math.round(amount * 100),
+      revision: client.revision || 0,
+    }) });
+    zohoState.documents = zohoState.documents.filter(entry => entry !== record);
+    zohoState.documents.push({ ...saved, clientId: id, kind, paymentId: key });
+    renderDetails();
+    showToast(saved.review ? `Review ${saved.number} in Zoho Books.` : `Zoho ${kind} ${saved.number} saved.`);
+  } catch (err) {
+    await window.crmRefresh().catch(() => {});
+    showToast(err.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderDetails() {
   renderClientSelect();
   const client = clients.find((item) => item.id === selectedClientId);
   elements.paymentForm.hidden = !client || !canView("installments");
   elements.detailClientSelect.disabled = !client;
+  document.querySelector("#zohoEstimate").innerHTML = client ? zohoControl(client, "estimate") : "";
   if (!client) {
     elements.installmentTotal.textContent = formatCurrency(0);
     elements.meetingProgress.textContent = "0/0 done";
@@ -975,7 +1062,10 @@ function renderDetails() {
                 <strong>${formatCurrency(payment.amount)} · ${escapeHtml(payment.mode)}</strong>
                 <p>${formatDate(payment.date)}${payment.note ? ` · ${escapeHtml(payment.note)}` : ""}</p>
               </div>
-              <button class="action-button" type="button" data-action="payment-delete" data-id="${client.id}" data-payment-id="${payment.id}" title="Delete payment" aria-label="Delete payment" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="trash-2"></i></button>
+              <div class="crm-row-actions">
+              ${payment.amount > 0 && !/^Adjustment \(/.test(payment.note) ? zohoControl(client, "invoice", payment) : ""}
+              ${currentUser?.role === "admin" && !payment.cash && !zohoDocument(client.id, "invoice", payment.id) ? `<button class="action-button" type="button" data-action="payment-delete" data-id="${client.id}" data-payment-id="${payment.id}" title="Delete payment" aria-label="Delete payment" onclick="event.stopImmediatePropagation(); handleAction(event); return false;"><i data-lucide="trash-2"></i></button>` : ""}
+              </div>
             </div>
           </article>
         `,
@@ -994,7 +1084,140 @@ function renderClientSelect() {
   elements.detailClientSelect.innerHTML = options;
 }
 
+const cashReceiptDialog = document.querySelector("#cashReceiptDialog");
+const cashReceiptForm = document.querySelector("#cashReceiptForm");
+let cashReceiptSelection;
+
+function updatePaymentHolder() {
+  const cash = elements.paymentEntryMode.value === "Cash";
+  document.querySelector("#paymentHolderField").hidden = !cash;
+  document.querySelector("#paymentHolder").required = cash;
+}
+
+function renderCollectionLedgers() {
+  const entries = clients.flatMap(client => client.payments.map(payment => ({ client, payment })))
+    .sort((a, b) => String(b.payment.date || "").localeCompare(String(a.payment.date || "")));
+  const cash = [], online = [], other = [];
+  for (const entry of entries) {
+    const mode = String(entry.payment.mode).trim().toLowerCase();
+    if (mode === "cash") cash.push(entry);
+    else if (["online", "upi", "card", "bank transfer"].includes(mode)) online.push(entry);
+    else other.push(entry);
+  }
+  const isReceipt = p => p.amount > 0 && (p.cash || !/^Adjustment \(/.test(p.note));
+  const sum = items => items.reduce((total, { payment }) => total + Math.round(payment.amount * 100), 0) / 100;
+  const deposits = cash.filter(({ payment }) => payment.cash?.deposit);
+  const held = cash.filter(({ payment }) => payment.cash?.holder && !payment.cash.deposit);
+  const unassigned = cash.filter(({ payment }) => isReceipt(payment) && !payment.cash?.holder);
+  const adjustments = cash.filter(({ payment }) => !isReceipt(payment));
+  const holders = new Map();
+  for (const { payment } of held) {
+    const name = payment.cash.holder;
+    holders.set(name, (holders.get(name) || 0) + Math.round(payment.amount * 100));
+  }
+
+  const metric = (label, value) => `<div><span>${label}</span><strong>${formatCurrency(value)}</strong></div>`;
+  const actions = (client, p) => {
+    if (!isReceipt(p) || p.cash?.deposit || !canView("installments")) return "";
+    const ids = `data-id="${escapeHtml(client.id)}" data-payment-id="${escapeHtml(p.id)}"`;
+    return `<div class="crm-row-actions">
+      <button type="button" class="ghost-button small" data-action="cash-holder" ${ids}>${p.cash?.holder ? "Update holder" : "Set holder"}</button>
+      <button type="button" class="ghost-button small" data-action="cash-deposit" ${ids}>Record deposit</button>
+    </div>`;
+  };
+  const details = (client, p) => {
+    if (!isReceipt(p)) return "Balance adjustment";
+    const deposit = p.cash?.deposit;
+    if (deposit) return `<strong>Deposited ${formatDate(deposit.date)}</strong>
+      <small>${escapeHtml(deposit.reference)} · Held by ${escapeHtml(p.cash.holder)}</small>
+      <small>Logged by ${escapeHtml(deposit.recordedBy)}</small>`;
+    return `<strong>${p.cash?.holder ? "With " + escapeHtml(p.cash.holder) : "Holder unknown"}</strong>${actions(client, p)}`;
+  };
+  const ledger = (items, type, empty) => items.length ? `<div class="collection-table"><table>
+    <thead><tr><th>Client</th><th>Receipt date</th><th>Amount</th><th>${type === "cash" ? "Custody / deposit" : "Mode"}</th><th>Note</th></tr></thead>
+    <tbody>${items.map(({ client, payment: p }) => `<tr>
+      <td>${escapeHtml(client.name)}</td>
+      <td>${p.note === "Opening received amount" ? "Unknown" : formatDate(p.date)}</td>
+      <td>${formatCurrency(p.amount)}</td>
+      <td>${type === "cash" ? details(client, p) : escapeHtml(p.mode)}</td>
+      <td>${escapeHtml(p.note || "—")}</td>
+    </tr>`).join("")}</tbody></table></div>` : `<p class="empty-state">${empty}</p>`;
+
+  document.querySelector("#collectionLedgers").innerHTML = `
+    <section class="panel collection-panel" aria-labelledby="cashLedgerTitle">
+      <h3 id="cashLedgerTitle">Cash payments</h3>
+      <div class="collection-metrics">${metric("Net cash recorded", sum(cash))}
+        ${metric("With holders", sum(held))}${metric("Deposited", sum(deposits))}
+        ${metric("Holder unknown", sum(unassigned))}
+        ${adjustments.length ? metric("Balance adjustments", sum(adjustments)) : ""}
+      </div>
+      ${holders.size ? `<h4>Cash held by person</h4><ul class="collection-holders">${[...holders.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, amount]) => `<li>${escapeHtml(name)} <strong>${formatCurrency(amount / 100)}</strong></li>`).join("")}</ul>` : ""}
+      ${ledger(cash, "cash", "No cash payments recorded.")}
+    </section>
+    <section class="panel collection-panel" aria-labelledby="onlineLedgerTitle">
+      <h3 id="onlineLedgerTitle">Online payments</h3>
+      <div class="collection-metrics">${metric("Net online recorded", sum(online))}</div>
+      ${ledger(online, "online", "No online payments recorded.")}
+    </section>
+    ${other.length ? `<section class="panel collection-panel">
+      <h3>Other or unknown payment modes</h3>
+      <div class="collection-metrics">${metric("Net recorded", sum(other))}</div>
+      ${ledger(other, "other", "")}
+    </section>` : ""}
+  `;
+}
+
+function openCashReceipt(action, clientId, paymentId) {
+  const client = clients.find(c => c.id === clientId);
+  const payment = client?.payments.find(p => p.id === paymentId);
+  if (!payment) return;
+  const deposit = action === "cash-deposit";
+  cashReceiptSelection = { clientId, paymentId, revision: client.revision || 0, action: deposit ? "deposit" : "holder" };
+  cashReceiptForm.reset();
+  cashReceiptForm.elements.holder.value = payment.cash?.holder || "";
+  const date = cashReceiptForm.elements.date;
+  date.max = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" }).format(new Date());
+  date.min = payment.note === "Opening received amount" ? "" : payment.date || "";
+  date.value = date.max;
+  date.required = deposit;
+  cashReceiptForm.elements.reference.required = deposit;
+  document.querySelector("#cashDepositFields").hidden = !deposit;
+  document.querySelector("#cashReceiptTitle").textContent = deposit ? "Record cash deposit" : "Update cash holder";
+  document.querySelector("#cashReceiptDetails").textContent = `${client.name} · ${formatCurrency(payment.amount)}`;
+  document.querySelector("#cashReceiptError").textContent = "";
+  cashReceiptDialog.showModal();
+}
+
+async function saveCashReceipt(event) {
+  event.preventDefault();
+  const button = cashReceiptForm.querySelector('[type="submit"]');
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const saved = await api("/api/finance/cash-receipt", { method: "POST", body: JSON.stringify({
+      ...cashReceiptSelection, ...Object.fromEntries(new FormData(cashReceiptForm)),
+    }) });
+    clients = clients.map(client => client.id === saved.id ? normalizeClient({ ...client, ...saved }) : client);
+    const updated = clients.find(client => client.id === saved.id);
+    clientServerSnapshot = clientServerSnapshot.map(client => client.id === saved.id ? structuredClone(updated) : client);
+    cashReceiptDialog.close();
+    render();
+    showToast(cashReceiptSelection.action === "deposit" ? "Cash deposit recorded." : "Cash holder saved.");
+  } catch (err) {
+    document.querySelector("#cashReceiptError").textContent = err.message;
+    if (err.message.includes("Refresh and retry")) await window.crmRefresh();
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderPayments() {
+  renderCollectionLedgers();
+  document.querySelector("#paymentPending").textContent = formatCurrency(
+    clients.reduce((sum, client) => sum + pendingFor(client), 0),
+  );
   const totalService = clients.reduce(
     (sum, client) => sum + Number(client.serviceAmount || 0),
     0,
@@ -1027,7 +1250,7 @@ function renderPayments() {
             <p>${escapeHtml(client.paymentMode)} · ${client.paymentCount ?? client.payments.length} installments</p>
           </div>
           <strong>${formatCurrency(pendingFor(client))}</strong>
-          <button type="button" class="ghost-button small" data-action="installments" data-id="${escapeHtml(client.id)}">Installments</button>
+          ${canView("installments") ? `<button type="button" class="ghost-button small" data-action="installments" data-id="${escapeHtml(client.id)}">Installments</button>` : ""}
         </div>
       `,
       )
@@ -1176,7 +1399,7 @@ async function saveClientForm(event) {
   let successMessage = "";
   if (existingIndex >= 0) {
     const existing = clients[existingIndex];
-    const diff = baseClient.receivedAmount - receivedFor(existing);
+    const diff = (Math.round(baseClient.receivedAmount * 100) - Math.round(receivedFor(existing) * 100)) / 100;
     let updatedPayments = existing.payments;
 
     if (diff !== 0) {
@@ -1307,6 +1530,14 @@ async function markPaid(id) {
     setFormStatus("No payment added because the client is already fully paid.");
     return;
   }
+  if (String(client.paymentMode).trim().toLowerCase() === "cash") {
+    selectProfile(id, "view-installments");
+    elements.paymentEntryMode.value = "Cash";
+    elements.paymentAmount.value = pending;
+    updatePaymentHolder();
+    document.querySelector("#paymentHolder").focus();
+    return;
+  }
   client.payments.push({
     id: createId(),
     date: toDateValue(new Date()),
@@ -1340,48 +1571,34 @@ async function addPayment(event) {
     setFormStatus("Installment cannot exceed the pending amount.");
     return;
   }
-  if (currentUser?.role === "finance") {
-    const button = document.getElementById("addPaymentButton");
-    if (button.disabled) return;
-    button.disabled = true;
-    try {
-      await api("/api/finance/installment", { method: "POST", body: JSON.stringify({
-        clientId: client.id, revision: client.revision || 0,
-        date: elements.paymentDate.value, mode: elements.paymentEntryMode.value,
-        amount, note: elements.paymentNote.value.trim(),
-      }) });
-      elements.paymentForm.reset();
-      elements.paymentDate.value = toDateValue(new Date());
-      await window.crmRefresh();
-      showToast("Installment recorded.");
-    } catch (err) {
-      showToast(err.message);
-    } finally {
-      button.disabled = false;
-    }
-    return;
+  const button = document.getElementById("addPaymentButton");
+  if (button.disabled) return;
+  button.disabled = true;
+  const date = elements.paymentDate.value;
+  const mode = elements.paymentEntryMode.value;
+  try {
+    const saved = await api("/api/finance/installment", { method: "POST", body: JSON.stringify({
+      clientId: client.id, revision: client.revision || 0, date, mode, amount,
+      holder: document.querySelector("#paymentHolder").value,
+      note: elements.paymentNote.value.trim(),
+    }) });
+    const updated = normalizeClient({ ...client, ...saved });
+    clients = clients.map(item => item.id === client.id ? updated : item);
+    clientServerSnapshot = clientServerSnapshot.map(item => item.id === client.id ? structuredClone(updated) : item);
+    elements.paymentForm.reset();
+    elements.paymentDate.value = toDateValue(new Date());
+    updatePaymentHolder();
+    render();
+    if (currentUser?.role === "admin") syncClientToSheet(updated, "payment_added", { amount, mode, date });
+    showToast("Payment installment added successfully.");
+    setFormStatus(`${formatCurrency(amount)} installment added for ${client.name}.`);
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    button.disabled = false;
   }
-  client.payments.push({
-    id: createId(),
-    date: elements.paymentDate.value,
-    amount,
-    mode: elements.paymentEntryMode.value,
-    note: elements.paymentNote.value.trim(),
-  });
-  if (!(await saveClients())) return;
-  syncClientToSheet(client, "payment_added", {
-    amount,
-    mode: elements.paymentEntryMode.value,
-    date: elements.paymentDate.value,
-  });
-  elements.paymentForm.reset();
-  elements.paymentDate.value = toDateValue(new Date());
-  render();
-  showToast("Payment installment added successfully.");
-  setFormStatus(
-    `${formatCurrency(amount)} installment added for ${client.name}.`,
-  );
 }
+
 
 async function deletePayment(clientId, paymentId) {
   const client = clients.find((item) => item.id === clientId);
@@ -1603,6 +1820,9 @@ function handleAction(event) {
   if (action === "meeting-missed") updateMeeting(id, meetingId, "Missed");
   if (action === "meeting-pending") updateMeeting(id, meetingId, "Pending");
   if (action === "meeting-note") editMeetingNote(id, meetingId);
+  if (action === "cash-holder" || action === "cash-deposit") openCashReceipt(action, id, paymentId);
+  if (action === "zoho-document") createZohoDocument(button);
+  if (action === "zoho-download-invoice") downloadZohoInvoice(button);
   if (action === "payment-delete") deletePayment(id, paymentId);
 }
 
@@ -1657,6 +1877,7 @@ function sheetPayload(client, eventType, extra = {}) {
     syncedAt: new Date().toISOString(),
     clientSnapshot: {
       ...client,
+      payments: client.payments.map(({ cash, ...payment }) => payment),
       receivedAmount: receivedFor(client),
       pendingAmount: pendingFor(client),
       updatedAt: new Date().toISOString(),
@@ -1967,6 +2188,10 @@ function bindEvents() {
   elements.clientForm.addEventListener("submit", handleSubmit);
   elements.status.addEventListener("change", updateServiceEditor);
   elements.paymentForm.addEventListener("submit", addPayment);
+  elements.paymentForm.addEventListener("reset", () => queueMicrotask(updatePaymentHolder));
+  elements.paymentEntryMode.addEventListener("change", updatePaymentHolder);
+  document.querySelector("#cashReceiptForm").addEventListener("submit", saveCashReceipt);
+  document.querySelector("#cancelCashReceipt").addEventListener("click", () => cashReceiptDialog.close());
   document.querySelector("#newClientButton").addEventListener("click", openNewClient);
   document.querySelector("#resetFormButton").addEventListener("click", () => {
     if (canLeaveEditor()) {

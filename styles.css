@@ -1626,3 +1626,83 @@ tbody tr:hover {
 #view-overview #overviewMeetingsLink { width:30px; height:30px; flex:none; margin:-6px -5px; border-radius:6px; }
 #view-overview #overviewMeetingsLink svg { width:17px; height:17px; vertical-align:middle; }
 #view-overview #overviewMeetingsLink:hover { background:var(--surface-soft); }
+
+.collection-ledgers {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.collection-panel {
+  min-width: 0;
+  padding: 20px;
+}
+
+.collection-panel h3,
+.collection-panel h4 {
+  margin: 0 0 12px;
+}
+
+.collection-metrics,
+.collection-holders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 16px;
+}
+
+.collection-metrics > div,
+.collection-holders li {
+  border: 1px solid var(--line, #d9e2e8);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.collection-metrics span,
+.collection-table small {
+  display: block;
+}
+
+.collection-metrics strong {
+  font-size: 1.18rem;
+}
+
+.collection-holders {
+  list-style: none;
+  padding: 0;
+}
+
+.collection-table {
+  overflow-x: auto;
+}
+
+.collection-table table {
+  min-width: 650px;
+}
+
+.collection-table td,
+.collection-table th {
+  padding: 9px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.collection-table .crm-row-actions {
+  margin-top: 6px;
+}
+
+#cashReceiptDialog {
+  width: min(480px, calc(100% - 32px));
+  border: 0;
+  border-radius: 12px;
+  padding: 20px;
+}
+
+#cashReceiptError {
+  color: #a22626;
+}
+
+#cashDepositFields[hidden],
+#paymentHolderField[hidden] {
+  display: none;
+}

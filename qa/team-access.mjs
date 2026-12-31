@@ -110,6 +110,8 @@ try {
       assert.deepEqual(state.user.pages,["payments"]);
       assert.ok(state.clients.length>=2);
       assert.ok(state.clients.every(c=>!["phone","notes","meetings","payments","weight"].some(k=>k in c)));
+      assert.ok(state.clients.every(c=>Array.isArray(c.collectionEntries)));
+      assert.match(await page.locator(".collection-panel").filter({hasText:"Online payments"}).innerText(), /UPI/);
       assert.equal((await finance.post(base+"/api/finance/installment",{data:{}})).status(),403);
       assert.equal((await finance.get(base+"/api/monitor")).status(),403);
       assert.equal((await finance.get(base+"/api/coach-assignments")).status(),403);

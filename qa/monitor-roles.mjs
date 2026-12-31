@@ -180,6 +180,7 @@ try {
   await page.locator("#paymentDate").fill(today);
   await page.locator("#paymentAmount").fill("750");
   await page.locator("#paymentEntryMode").selectOption("Cash");
+  await page.locator("#paymentHolder").fill("QA Cashier");
   await page.locator("#paymentNote").fill("Roles QA receipt");
   const posted = page.waitForResponse(base + "/api/finance/installment");
   await page.locator("#addPaymentButton").click();
@@ -195,6 +196,18 @@ try {
   await page.locator("#paymentHistory").getByText(/Roles QA receipt/).waitFor();
   assert.equal(await page.locator("#installmentTotal").innerText(), "₹1,250");
   assert.equal(await page.locator('[data-action="payment-delete"]:visible').count(), 0);
+  await page.locator('[data-view="view-payments"]').click();
+  const receipt = page.locator(".collection-panel").filter({ hasText: "Cash payments" })
+    .getByRole("row").filter({ hasText: "Roles QA receipt" });
+  assert.match(await receipt.innerText(), /QA Cashier/);
+  assert.match(await page.locator(".collection-panel").filter({ hasText: "Online payments" }).innerText(), /UPI/);
+  await receipt.getByRole("button", { name: "Record deposit" }).click();
+  const depositDialog = page.locator("#cashReceiptDialog");
+  await depositDialog.getByLabel("Bank deposit reference").fill("QA-BANK-750");
+  await depositDialog.getByRole("button", { name: "Save" }).click();
+  await receipt.getByText("QA-BANK-750", { exact: false }).waitFor();
+  await page.reload();
+  await receipt.getByText("QA-BANK-750", { exact: false }).waitFor();
   for (const view of ["purchases", "commission"]) {
     await page.locator('[data-view="view-' + view + '"]').click();
     await page.locator("#view-" + view + ".active h3").waitFor();
