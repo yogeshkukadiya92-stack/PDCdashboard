@@ -124,6 +124,11 @@ export function istDay(date) {
     timeZone: "Asia/Kolkata",
   });
 }
+function connectedTalkSeconds(calls) {
+  return calls.reduce((sum, call) =>
+    sum + (call.outcome === "Connected" ? call.durationSeconds || 0 : 0), 0);
+}
+
 export function salesReport(
   users,
   leads,
@@ -204,10 +209,7 @@ export function salesReport(
             100
           : 0,
         connected,
-        talkTimeSeconds: attempts.reduce(
-          (sum, c) => sum + (c.durationSeconds || 0),
-          0,
-        ),
+        talkTimeSeconds: connectedTalkSeconds(attempts),
         buyers,
         revenue: purchases.reduce((a, s) => a + s.amount, 0),
         received: purchases.reduce((a, s) => a + s.received, 0),
@@ -335,14 +337,14 @@ export function analyticsReport(
     revenue: ss.reduce((a, s) => a + s.amount, 0),
     received: ss.reduce((a, s) => a + s.received, 0),
     pending: ss.reduce((a, s) => a + s.amount - s.received, 0),
-    talkTimeSeconds: cs.reduce((a, c) => a + (c.durationSeconds || 0), 0),
+    talkTimeSeconds: connectedTalkSeconds(cs),
   });
   const group = (key, name, ls, cs, ss) => ({
     id: key,
     name,
     ...summarize(ls, cs, ss),
   });
-  const byService = services.map((s) =>
+  const byService = services.filter(s => !serviceId || s.id === serviceId).map((s) =>
     group(
       s.id,
       s.name,
@@ -407,7 +409,7 @@ export function analyticsReport(
         followUpAt: l.followUpAt,
         attempts: cs.length,
         connected: cs.filter((c) => c.outcome === "Connected").length,
-        talkTimeSeconds: cs.reduce((a, c) => a + (c.durationSeconds || 0), 0),
+        talkTimeSeconds: connectedTalkSeconds(cs),
         activities: work.filter((a) => a.leadId === id).length,
         lastCallAt: cs[0]?.createdAt || "",
         lastNote:

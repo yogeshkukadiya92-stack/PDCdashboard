@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { salesMonthRange, salesSummary } from "../sales-summary.js";
-import { createSalesDemo } from "../sales-demo.js";
+import { createSalesDemo } from "./sales-demo.js";
 
 const today = { from: "2026-12-30", to: "2026-12-30", now: new Date("2026-12-30T12:00:00+05:30") };
 const start = "2026-12-29T18:30:00Z", end = "2026-12-30T18:29:59.999Z";
@@ -396,4 +396,11 @@ test("demo table drilldowns align with every displayed value and reconcile with 
       assert.deepEqual(ids,new Set(report.groups[key === "leads" ? "newLeads" : key]));
     }
   }
+});
+
+test("Today and Yesterday cross the IST year boundary at midnight", async () => {
+  const {dateRange} = await import("../sales-overview.js");
+  const midnight = new Date("2026-12-31T18:30:00Z");
+  assert.deepEqual(dateRange("today", "", midnight), {from:"2027-01-01", to:"2027-01-01"});
+  assert.deepEqual(dateRange("yesterday", "", midnight), {from:"2026-12-31", to:"2026-12-31"});
 });

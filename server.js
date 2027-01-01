@@ -1,3 +1,4 @@
+import {readLP,lpReports} from "./cfl-lp.js";
 import { createMonitoring } from "./monitoring-api.js";
 import { can, effectivePages, pageCatalog, validatePages } from "./access-policy.js";
 import { createMonitorReports } from "./monitor-reports.js";
@@ -408,7 +409,7 @@ function snapshot(u) {
   const team = salesPage ? growth.memberIds(u) : new Set();
   return {
     user: loginUser(u),
-    ...(u.role === "admin" ? { pageCatalog } : {}),
+    ...(u.role === "admin" ? { pageCatalog, lpEnabled: Boolean(process.env.CFL_LP_DATABASE_URL) } : {}),
     users: u.role === "admin" ? teamRoster() : db
       .prepare("SELECT * FROM users")
       .all()
@@ -451,7 +452,6 @@ const staticFiles = new Set([
   "crm.js",
   "sales-overview.js",
   "sales-summary.js",
-  "sales-demo.js",
   "crm-domain.js",
   "styles.css",
   "crm.css",
@@ -672,6 +672,16 @@ const server = http.createServer(async (req, res) => {
         invalidateSessions(u.id);
         audit(u, "password_changed", u.id);
         return json({ ok: true });
+      }
+      if (p === "/api/cfl-lp" && req.method === "GET") {
+        if (u.role !== "admin") fail("Admin access required.", 403);
+        requirePage(u,"crm");
+        if (!process.env.CFL_LP_DATABASE_URL) fail("CFL LP connection is not configured.", 503);
+        try {
+          return json(await sharedLP(url.searchParams.get("refresh")==="1"));
+        } catch {
+          fail("CFL LP feed unavailable. Check the read-only connection.", 503);
+        }
       }
       if (p === "/api/state" && req.method === "GET") return json(snapshot(u));
       if (p === "/api/finance/installment" && req.method === "POST") {
@@ -1390,3 +1400,15 @@ function convert(lead, sale) {
 server.listen(Number(process.env.PORT || 3000), process.env.HOST || "0.0.0.0", () =>
   console.log(`PDC server ready on port ${server.address().port}`),
 );
+
+// All authorized admins read the same LP feed. Never persist it to disk.
+let lpSnapshot, lpPending;
+function sharedLP(force) {
+  if (lpPending) return lpPending;
+  if (!force && lpSnapshot && Date.now()-lpSnapshot.fetchedAt<60000) return lpSnapshot;
+  lpPending=readLP().then(feed=>{
+    lpSnapshot={...lpReports(feed),fetchedAt:Date.now()};
+    return lpSnapshot;
+  }).finally(()=>{lpPending=null;});
+  return lpPending;
+}
