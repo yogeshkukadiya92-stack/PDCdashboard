@@ -88,7 +88,7 @@ function rows(table, showBooked = false) {
 
 export function salesSummary(
   { user, users = [], services = [], leads = [], calls = [], sales = [], completedFollowups },
-  { from = "", to = "", monthly = false, owner = "", service = "", now = new Date() } = {},
+  { from = "", to = "", monthly = false, filterByCreation = monthly, owner = "", service = "", now = new Date() } = {},
 ) {
   // Inclusive calendar dates in India. Unbounded reports include all recorded activity.
   const start = from ? Date.parse(from + "T00:00:00+05:30") : -Infinity;
@@ -135,7 +135,7 @@ export function salesSummary(
     const name = sale?.sourceName || lead.source || "Other";
     return bucket(sources, name, name);
   }
-  // Monthly workload uses the current status of leads created in that month.
+  // Daily and monthly views scope status by lead creation date.
   // Keep earlier leads in byId for calls, completions and purchases below.
   const saleByLead = new Map(sales.map(s => [s.leadId, s]));
   const attempted = new Set(calls.map(c => c.leadId));
@@ -144,7 +144,7 @@ export function salesSummary(
   for (const lead of leads) {
     if (!matches(lead.assignedTo, lead.serviceId)) continue;
     const createdInPeriod = inPeriod(lead.createdAt);
-    if (monthly && !createdInPeriod) continue;
+    if (filterByCreation && !createdInPeriod) continue;
     const rep = person(lead.assignedTo);
     if (createdInPeriod) {
       groups.newLeads.push(lead.id);

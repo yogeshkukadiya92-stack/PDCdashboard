@@ -1,7 +1,7 @@
 /* Sales CRM UI. All authoritative data and permissions are enforced by server.js. */
 (() => {
   const salesView = {};
-  let salesOverview, selectSalesGroup, selectedLeadIds, monthLeadIds, leadIndex, selectedReportCell;
+  let salesOverview, selectSalesGroup, selectedLeadIds, periodLeadIds, leadIndex, selectedReportCell;
   let reportRevision = 0;
   let state = {
       users: [],
@@ -139,7 +139,7 @@
     reportTab = "salespeople";
     analytics = null;
     salesView.user = "";
-    selectSalesGroup = selectedLeadIds = monthLeadIds = leadIndex = selectedReportCell = null;
+    selectSalesGroup = selectedLeadIds = periodLeadIds = leadIndex = selectedReportCell = null;
     reportRevision++;
     for (const id of ["view-team","view-services","view-crm","view-sales-reports","view-purchases",
       "view-commission","crmDialog","clientServiceSuggestions","crmStatus","nutritionist","overviewNutritionist"])
@@ -177,12 +177,12 @@
         control.innerHTML = options(names, selected);
       }
       const canSeeCRM = canView("crm"), canSeeReports = canView("sales-reports");
-      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js?v=owner1");
+      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js?v=custom2");
       permissions();
       render();
       if (canSeeCRM || canSeeReports) renderCRM();
       else {
-        selectSalesGroup = selectedLeadIds = monthLeadIds = leadIndex = selectedReportCell = null;
+        selectSalesGroup = selectedLeadIds = periodLeadIds = leadIndex = selectedReportCell = null;
         reportRevision++;
         document.querySelector("#view-sales-reports").replaceChildren();
         document.querySelector("#view-crm").replaceChildren();
@@ -336,7 +336,7 @@
     }
     if (!canView("crm")) {
       el.replaceChildren();
-      monthLeadIds = leadIndex = null;
+      periodLeadIds = leadIndex = null;
       return;
     }
     if (waitingLP(el)) return;
@@ -413,24 +413,24 @@
       el.querySelector("#crmFollow").parentElement.remove();
     }
     el.insertAdjacentHTML("afterbegin",sourceBar());
-    selectSalesGroup = salesOverview.mountSalesOverview(el.querySelector("#salesOverview"), data, salesView, showSalesGroup);
+    selectSalesGroup = salesOverview.mountSalesOverview(el.querySelector("#salesOverview"), data, salesView, showSalesGroup, () => loadReports().catch(toast));
   }
-  function showSalesGroup(label, ids, move, statuses, drill, monthIds) {
+  function showSalesGroup(label, ids, move, statuses, drill, periodIds, periodLabel) {
     const selected = document.querySelector("#salesSelection");
     const panel = document.querySelector("#salesLeadList");
     selectedLeadIds = ids ? new Set(ids) : null;
-    monthLeadIds = monthIds ? new Set(monthIds) : null;
+    periodLeadIds = periodIds ? new Set(periodIds) : null;
     selectedReportCell = drill;
     const title = panel.querySelector("#salesLeadsTitle");
     const heading = salesView.source==="lp" ? "CFL · LP leads" : "PDC leads";
-    title.textContent = monthLeadIds ? heading + " · " + salesOverview.monthLabel(salesView.month) : heading;
+    title.textContent = periodLeadIds ? heading + " · " + periodLabel : heading;
     const owner = panel.querySelector("#crmOwner");
     if (owner && (salesView.owner || owner.disabled)) {
       owner.disabled = Boolean(salesView.owner);
       owner.value = salesView.owner;
     }
     selected.hidden = !selectedLeadIds;
-    panel.querySelector(".crm-page-heading small")?.toggleAttribute("hidden",!!selectedLeadIds || !!monthLeadIds || !!salesView.owner);
+    panel.querySelector(".crm-page-heading small")?.toggleAttribute("hidden",!!selectedLeadIds || !!periodLeadIds || !!salesView.owner);
     selected.replaceChildren();
     if (selectedLeadIds) {
       const statusPicker = salesView.status
@@ -464,8 +464,8 @@
       follow = document.querySelector("#crmFollow")?.value;
     const data = salesDataset();
     const todayIST = follow ? today() : "";
-    // Activity can include older leads. Clear returns to just this month's new leads.
-    const visibleIds = selectedLeadIds || monthLeadIds;
+    // Activity can include older leads. Clear returns to just the selected period’s new leads.
+    const visibleIds = selectedLeadIds || periodLeadIds;
     const filtered = data.leads.filter(
       (l) =>
         (!visibleIds || visibleIds.has(l.id)) &&
@@ -507,7 +507,7 @@
     previous.disabled = start === 0;
     next.disabled = end === filtered.length;
     const empty = selectedLeadIds?.size === 0 ? "No leads contributed to this figure."
-      : !selectedLeadIds && monthLeadIds?.size === 0 ? "No leads were created this month. Choose another month."
+      : !selectedLeadIds && periodLeadIds?.size === 0 ? "No leads were created in this period. Choose another period."
       : data.leads.length ? "Adjust your filters to see more leads." : "Add your first lead to start tracking calls.";
     document.querySelector("#crmLeadRows").innerHTML =
       filtered.slice(start, end).map(leadRow).join("") ||
@@ -626,14 +626,9 @@
       view.replaceChildren();
       view.dataset.source = salesView.source;
     }
-    // Carry a monthly selection across both views. Other custom dates stay local to Reports.
     const month = salesView.month;
-    if (!range && (month || view.querySelector("#reportMonth")?.value)) {
-      range = salesOverview.dateRange(salesView.period,month);
-    }
-    const from = range ? range.from || "" : document.querySelector("#reportFrom")?.value || "",
-      to = range ? range.to || "" : document.querySelector("#reportTo")?.value || "",
-      person = document.querySelector("#reportOwner")?.value || "",
+    const {from = "", to = ""} = range ?? salesView.reportDates ?? salesOverview.selectedRange(salesView);
+    const person = document.querySelector("#reportOwner")?.value || "",
       serviceId = document.querySelector("#reportService")?.value || "",
       source = document.querySelector("#reportSource")?.value || "";
     const filters = {from,to,salesperson:person,serviceId,source};
@@ -652,16 +647,18 @@
       [reports,analytics] = result;
     }
     const t = analytics.totals;
-    // The reports API returns all-date workload. Apply the month and the report’s own filters.
-    if (month && canView("crm")) {
+    // The API returns all-date workload. Match the overview for bounded periods.
+    const scoped = from && to && canView("crm");
+    if (scoped) {
       const dueByOwner = new Map();
       t.unworked = t.overdue = 0;
       for (const lead of data.leads) {
-        if (!day(lead.createdAt).startsWith(month + "-") || closed(lead) ||
+        const created = day(lead.createdAt);
+        if (created < from || created > to || closed(lead) ||
             (person && lead.assignedTo !== person) ||
             (serviceId && lead.serviceId !== serviceId) ||
             (source && lead.source !== source)) continue;
-        if (!leadIndex.get(lead.id).calls) t.unworked++;
+        if (!leadIndex.get(lead.id)?.calls) t.unworked++;
         if (due(lead)) {
           t.overdue++;
           dueByOwner.set(lead.assignedTo,(dueByOwner.get(lead.assignedTo) || 0) + 1);
@@ -683,8 +680,8 @@
       ["Talk time recorded", duration(t.talkTimeSeconds)],
     ]);
     view.innerHTML =
-      `<div class="crm-page-heading"><div><h2>Sales reports${month ? " · " + salesOverview.monthLabel(month) : ""}</h2><p>${month ? t.leads + " new leads" : "Current workload"} · ${t.unworked} open leads without calls · ${data.lp ? "LP workshops only" : t.overdue+" overdue follow-ups"}</p></div><div class="crm-row-actions">${button("analytics-export", "Export current table")}</div></div>${summary}
-      <section class="panel crm-panel"><div class="crm-row-actions crm-periods">${button("period-today", "Today")}${button("period-week", "This week")}${button("period-month", "This month")}${button("period-all", "All time")}
+      `<div class="crm-page-heading"><div><h2>Sales reports${month ? " · " + salesOverview.monthLabel(month) : ""}</h2><p>${scoped ? t.leads + " new leads" : "Current workload"} · ${t.unworked} open leads without calls · ${data.lp ? "LP workshops only" : t.overdue+" overdue follow-ups"}</p></div><div class="crm-row-actions">${button("analytics-export", "Export current table")}</div></div>${summary}
+      <section class="panel crm-panel"><div class="crm-row-actions crm-periods">${button("period-today", "Today")}${button("period-yesterday", "Yesterday")}${button("period-week", "This week")}${button("period-month", "This month")}${button("period-all", "All time")}
         <label class="sales-month-field">Monthly ${salesOverview.monthInput("reportMonth",month)}</label></div>
       <div class="crm-filters"><label>From<input id="reportFrom" type="date" value="${e(from)}"></label><label>To<input id="reportTo" type="date" value="${e(to)}"></label>${
         currentUser.role === "admin"
@@ -711,7 +708,7 @@
         )
         .join("")}</div><div id="reportTable"></div>
       <details class="crm-help"><summary>How the report is calculated</summary>
-      <p>Dates use IST. Leads use creation dates, calls use call dates and purchases use confirmation dates. ${month ? "Workload counts leads created in the selected month." : "Current workload includes all dates."} Two services bought by one person count as two purchases and one buyer. Collections show the current balance for purchases in the selected period.</p>
+      <p>Dates use IST. Leads use creation dates, calls use call dates and purchases use confirmation dates. ${scoped ? "Workload counts leads created in the selected period." : "Current workload includes all dates."} Two services bought by one person count as two purchases and one buyer. Collections show the current balance for purchases in the selected period.</p>
       <p>Talk time excludes calls without a recorded duration. Lead conversion uses leads created in the period. Call conversion uses distinct connected leads. Admin calls appear in service and source totals and the call log. The salesperson table covers salespeople only.</p></details></section>`;
     view.insertAdjacentHTML("afterbegin",sourceBar());
     salesOverview.bindMonthInput(view.querySelector("#reportMonth"),salesView,() => {
@@ -1562,22 +1559,24 @@
       }
       if (action.startsWith("period-")) {
         const period = action.slice("period-".length);
-        if (salesView.month) {
-          salesOverview.setPeriod(salesView,period);
-          renderCRM();
-        }
-        await loadReports(salesOverview.dateRange(period));
+        salesOverview.setPeriod(salesView,period);
+        renderCRM();
+        await loadReports();
       }
       if (action === "report-refresh") {
         if (salesView.source!=="lp") state = await api("/api/state");
         const from = document.querySelector("#reportFrom").value;
         const to = document.querySelector("#reportTo").value;
         if (to && from > to) throw new Error("From date must be before To date.");
-        if (salesView.month) {
-          const range = salesOverview.dateRange(salesView.period,salesView.month);
-          if (range.from !== from || range.to !== to) salesOverview.setPeriod(salesView,"all");
-          renderCRM();
+        const range = salesView.reportDates || salesOverview.selectedRange(salesView);
+        if ((range.from || "") !== from || (range.to || "") !== to) {
+          if (from && to && to <= today()) salesOverview.setPeriod(salesView,"custom","",{from,to});
+          else {
+            salesOverview.setPeriod(salesView,"all");
+            if (from || to) salesView.reportDates={from,to};
+          }
         }
+        renderCRM();
         await loadReports({from,to});
       }
       if (action === "confirm-sale") {

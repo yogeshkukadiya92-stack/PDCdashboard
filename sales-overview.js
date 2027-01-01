@@ -1,4 +1,4 @@
-import {salesSummary, salesMonthRange, statusOf} from "./sales-summary.js";
+import {salesSummary, salesMonthRange, statusOf} from "./sales-summary.js?v=daily1";
 
 const statusTypes = [
   ["pending", "Pending – Never Contacted", "No call attempt or contact has been recorded."],
@@ -51,18 +51,28 @@ const descriptions = {
   pendingPayment:"Booked revenue less the amount received so far.",
 };
 const inr = new Intl.NumberFormat("en-IN", {style:"currency",currency:"INR",minimumFractionDigits:0,maximumFractionDigits:2});
-const periods = {today:"Today",week:"This week",month:"This month",monthly:"Monthly",last30:"Last 30 days",all:"All time"};
-export function dateRange(period,month) {
-  if (period==="monthly") return salesMonthRange(month);
+const periods = {today:"Today",yesterday:"Yesterday",custom:"Custom date",week:"This week",month:"This month",monthly:"Monthly",last30:"Last 30 days",all:"All time"};
+export function dateRange(period,month,now=new Date()) {
+  if (period==="monthly") return salesMonthRange(month,now);
   if (period==="all") return {};
-  const to=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Kolkata"});
+  const to=salesMonthRange("",now).to;
   const date=new Date(to+"T00:00:00Z");
+  if (period==="yesterday") {
+    date.setUTCDate(date.getUTCDate()-1);
+    const day=date.toISOString().slice(0,10);
+    return {from:day,to:day};
+  }
   if (period==="month") date.setUTCDate(1);
   if (period==="week") date.setUTCDate(date.getUTCDate() - (date.getUTCDay()+6)%7);
   if (period==="last30") date.setUTCDate(date.getUTCDate()-29);
   return {from:date.toISOString().slice(0,10),to};
 }
-export function setPeriod(ui,period,month="") {
+export function selectedRange(ui) {
+  return ui.period==="custom" ? ui.custom : dateRange(ui.period,ui.month);
+}
+export function setPeriod(ui,period,month="",custom) {
+  ui.reportDates=null;
+  ui.custom=period==="custom" ? custom || dateRange("today") : null;
   ui.month=period==="monthly" ? salesMonthRange(month).from.slice(0,7) : "";
   ui.period=period;
   ui.drill=ui.key=ui.status="";
@@ -210,7 +220,7 @@ function breakdownPanels(report,active,drills,month,lp) {
 }
 
 // Every status, metric and detail uses the same isolated set of records.
-export function mountSalesOverview(root,state,ui,onGroup) {
+export function mountSalesOverview(root,state,ui,onGroup,onPeriodChange=()=>{}) {
   const drills=[];
   const canFilter = state.lp || ["admin", "teamleader"].includes(state.user?.role);
   const people = canFilter
@@ -218,7 +228,7 @@ export function mountSalesOverview(root,state,ui,onGroup) {
     : [];
   const owners = Object.fromEntries([["", "All salespeople"], ...people.map(({id,name}) => [id,name])]);
   if (!Object.hasOwn(owners, ui.owner)) ui.owner = "";
-  let report;
+  let report, periodLabel;
   function updateSelection(move=false) {
     const status=report.breakdown.status.find(item=>item.key===ui.status);
     const drill=drills.find(item=>item.token===ui.drill);
@@ -234,11 +244,15 @@ export function mountSalesOverview(root,state,ui,onGroup) {
     const statuses=report.breakdown.status.map(({key,ids})=>({
       id:key,name:statusTypes.find(([id])=>id===key)[1],ids,
     }));
-    onGroup(label,ids,move,statuses,drill,ui.month ? report.groups.newLeads : null);
+    onGroup(label,ids,move,statuses,drill,periodLabel ? report.groups.newLeads : null,periodLabel);
   }
   function render(keepToolbar=false) {
     drills.length=0;
-    report=salesSummary(state,{...dateRange(ui.period,ui.month),owner:ui.owner});
+    const range=selectedRange(ui);
+    const dates=range.from===range.to ? range.from : range.from+" – "+range.to;
+    periodLabel=ui.month ? monthLabel(ui.month) : ui.period==="all" ? "" :
+      ui.period==="custom" ? dates : periods[ui.period]+" · "+dates;
+    report=salesSummary(state,{...range,filterByCreation:!!periodLabel,owner:ui.owner});
     const metric = key=>{
       const enabled=report.groups?.[key]?.length;
       const description=key==="pendingLeads"?"Not yet contacted":key==="newLeads"?"Received in selected period":
@@ -255,23 +269,43 @@ export function mountSalesOverview(root,state,ui,onGroup) {
       root.innerHTML=`<div class="sales-toolbar">
         <b>${state.lp ? "CFL · LP" : "PDC CRM"}</b>
         ${select("salesPeriod","Overview period",periods,ui.period)}
+        ${ui.custom ? `<form id="salesDates" class="sales-dates">
+          <label>From <input type="date" class="sales-month" name="from" required max="${dateRange("today").to}" value="${range.from}"></label>
+          <label>To (optional) <input type="date" class="sales-month" name="to" max="${dateRange("today").to}" value="${range.to===range.from ? "" : range.to}"></label>
+          <button type="submit" class="ghost-button">Apply dates</button>
+          <small>Leave To blank for one day.</small>
+        </form>` : ""}
         ${ui.month ? monthInput("salesMonth",ui.month) : ""}
         ${people.length ? select("salesOwner","Overview salesperson",owners,ui.owner) : ""}
         ${select("salesJump","Jump to report",{"":"Jump to…",...(state.lp ? {leadStatus:reportNames.leadStatus,salespersonPerformance:reportNames.salespersonPerformance} : reportNames),salesLeads:state.lp ? "LP leads" : "PDC leads"},"")}
-        <small>${ui.month ? "Status by lead creation date · Activity by event date (IST)" :
+        <small>${periodLabel ? "Status by lead creation date · Activity by event date (IST)" :
           "Current lead status · Activity in IST"}</small>
       </div><div class="sales-results"></div>`;
-      if (ui.month) bindMonthInput(root.querySelector("#salesMonth"),ui,()=>render(true));
+      const form=root.querySelector("#salesDates");
+      if (form) {
+        const {from,to}=form.elements;
+        const validate=()=>to.setCustomValidity(to.value && to.value<from.value ? "Choose an end date on or after From." : "");
+        form.oninput=validate;
+        form.onsubmit=event=>{
+          event.preventDefault();
+          validate();
+          if (!form.reportValidity()) return;
+          setPeriod(ui,"custom","",{from:from.value,to:to.value || from.value});
+          render(true);
+          onPeriodChange();
+        };
+      }
+      if (ui.month) bindMonthInput(root.querySelector("#salesMonth"),ui,()=>{ render(true); onPeriodChange(); });
     }
     root.querySelector(".sales-results").innerHTML=`<div class="sales-sections">${sections.filter(([label])=>!state.lp || !["Sales & Payment","Follow-up Management"].includes(label)).map(([heading,keys])=>`
         <section class="sales-block"><h3>${heading}</h3><div class="sales-grid">${keys.map(metric).join("")}</div></section>
       `).join("")}</div>
       <details class="crm-help"><summary>How these figures are calculated</summary>
-        <p>${ui.month ? "Monthly shows the current status and overdue follow-ups of leads created in the selected month. Calls, completed follow-ups and confirmed purchases use their own dates, including activity on older leads." :
+        <p>${periodLabel ? "Status and overdue follow-ups cover leads created in the selected period. Calls, completed follow-ups and confirmed purchases use their own dates, including activity on older leads." :
           "Lead status and overdue follow-ups reflect the current workload. The period covers new leads, call attempts and confirmed purchases."} Talk time uses recorded connected calls. Buyers are counted once per mobile number. Payments include all receipts for purchases confirmed in this period.</p>
         <p>Select a status or any number in the tables to see matching leads. Each lead appears once, even after multiple calls. Each lead has one current status. Unsuccessful attempts are listed under Not Connected, deferred leads under Decision Pending and purchases awaiting approval under Payment Pending.</p>
         <p>Product and source reports count new leads and confirmed conversions in the period. A buyer may convert for several products but counts once in the total. ${"PDC stores the next follow-up date only, so completed follow-ups show a dash."}</p></details>
-      ${breakdownPanels(report,ui.status,drills,monthLabel(ui.month),state.lp)}`;
+      ${breakdownPanels(report,ui.status,drills,periodLabel,state.lp)}`;
     updateSelection();
   }
   root.onchange=event=>{
@@ -292,6 +326,7 @@ export function mountSalesOverview(root,state,ui,onGroup) {
     if (id!=="salesPeriod") return;
     setPeriod(ui,value);
     render();
+    onPeriodChange();
     root.querySelector("#"+id)?.focus({preventScroll:true});
   };
   root.onclick=event=>{

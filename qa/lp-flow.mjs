@@ -56,7 +56,7 @@ try {
  await page.locator("#crmLeadRows [data-crm=detail]").click();
  assert.match(await page.locator("#crmDialog").innerText(),/1m 13s/);
  await page.locator("#crmDialog [data-crm=close]").click();
- for (const period of ["today","week","month","last30","monthly","all"]) {
+ for (const period of ["today","yesterday","week","month","last30","monthly","all"]) {
    await page.locator("#salesPeriod").selectOption(period);
    assert.equal(await page.locator("#salesPeriod").inputValue(),period);
    if (period==="monthly") {
@@ -69,6 +69,31 @@ try {
      assert.match(await page.locator("#crmPageCount").innerText(),/1–50 of 51/);
    }
  }
+ const periodPicker=page.locator("#salesPeriod");
+ await periodPicker.selectOption("custom");
+ const from=page.locator("#salesDates [name=from]");
+ const to=page.locator("#salesDates [name=to]");
+ const apply=page.locator("#salesDates button");
+ await from.fill("2026-12-01");
+ await apply.click();
+ assert.match(await list.innerText(),/Scoped lead/);
+ assert.doesNotMatch(await list.innerText(),/Extra lead/);
+ assert.equal(await page.locator('[data-sales-key="totalCalls"] strong').innerText(),"2");
+ await to.fill("2026-01-01");
+ await apply.click();
+ assert.equal(await to.evaluate(el=>el.validity.customError),true);
+ await from.fill("2026-01-01");
+ await to.fill("2026-12-01");
+ await apply.click();
+ assert.match(await page.locator("#crmPageCount").innerText(),/1–50 of 52/);
+ await page.setViewportSize({width:320,height:844});
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"custom dates overflow");
+ await page.setViewportSize({width:390,height:844});
+ await page.getByRole("link",{name:"Sales Reports"}).click();
+ assert.equal(await page.locator("#reportFrom").inputValue(),"2026-01-01");
+ assert.equal(await page.locator("#reportTo").inputValue(),"2026-12-01");
+ await page.getByRole("link",{name:"CRM",exact:true}).click();
+ await periodPicker.selectOption("all");
  const overviewOwner = page.getByRole("combobox",{name:"Overview salesperson"});
  const totalCalls = page.locator('#salesOverview [data-sales-key="totalCalls"] strong');
  await overviewOwner.selectOption({label:"Rep"});

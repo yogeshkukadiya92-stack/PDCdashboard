@@ -911,3 +911,20 @@ button.sales-stat:is(:focus-visible,[aria-pressed="true"]) { outline: 2px solid 
   #crmLeadRows td { overflow-wrap: anywhere; }
   #salesLeadList .crm-filters label:has(#crmSearch) { grid-column: 1 / -1; }
 }
+
+.sales-dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.sales-dates label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  max-width: 100%;
+  font-size: 12px;
+}
+.sales-dates input.sales-month { width: 140px; }

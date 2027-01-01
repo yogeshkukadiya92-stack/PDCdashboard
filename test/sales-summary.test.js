@@ -397,3 +397,10 @@ test("demo table drilldowns align with every displayed value and reconcile with 
     }
   }
 });
+
+test("Today and Yesterday cross the IST year boundary at midnight", async () => {
+  const {dateRange} = await import("../sales-overview.js");
+  const midnight = new Date("2026-12-31T18:30:00Z");
+  assert.deepEqual(dateRange("today", "", midnight), {from:"2027-01-01", to:"2027-01-01"});
+  assert.deepEqual(dateRange("yesterday", "", midnight), {from:"2026-12-31", to:"2026-12-31"});
+});
