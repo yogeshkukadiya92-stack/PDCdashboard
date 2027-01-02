@@ -61,3 +61,14 @@ test("CallFlow queues use 4 hours, distinct reminders and three IST retry days",
   delete leads[0].reminders;
   assert.equal(report().dueReminders,null);
 });
+
+test("a later device disposition clears a retry without counting a new call",async()=>{
+  const {lpReports}=await import("../cfl-lp.js");
+  const leads=[{id:"a",tags:["LP"],retryResetAt:Date.parse("2027-01-01T10:00Z")}];
+  const calls=[{id:"1",leadId:"a",outcome:"NOT_CONNECTED",startedAt:"2027-01-01T09:00Z"}];
+  const report=()=>lpReports(lpDataset({leads,calls,available:true}));
+  assert.equal(report().leads[0].ringing,undefined);
+  assert.equal(report().calls.length,1);
+  calls.push({...calls[0],id:"2",startedAt:"2027-01-01T11:00Z"});
+  assert.equal(report().leads[0].ringing.first,Date.parse(calls[1].startedAt));
+});
