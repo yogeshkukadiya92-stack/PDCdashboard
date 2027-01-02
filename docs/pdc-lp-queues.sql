@@ -17,7 +17,15 @@ SELECT (
     END ORDER BY ord),'[]'::jsonb)
   FROM jsonb_array_elements(feed.leads::jsonb) WITH ORDINALITY AS existing(l,ord)
   LEFT JOIN source s ON s.id=l->>'id'
-) AS leads, feed.calls, feed.available
+) AS leads, (
+  SELECT jsonb_agg(CASE
+    WHEN upper(c->>'outcome')='MISSED' THEN c||jsonb_build_object('direction','INCOMING')
+    WHEN upper(c->>'outcome') IN ('NOT CONNECTED','NO ANSWER','NOT CONTACTED','')
+      AND c->>'connected'='false' THEN c||jsonb_build_object('direction','OUTGOING','outcome',
+        coalesce(nullif(replace(upper(c->>'outcome'),' ','_'),''),'NOT_CONNECTED'))
+    ELSE c END ORDER BY n)
+  FROM jsonb_array_elements(feed.calls) WITH ORDINALITY e(c,n)
+) AS calls, feed.available
 FROM public.pdc_lp_feed feed;
 DO $$
 DECLARE reader record;
