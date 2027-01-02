@@ -6,7 +6,10 @@ export async function readLP() {
     connectionString: process.env.CFL_LP_DATABASE_URL, max: 2,
     connectionTimeoutMillis: 5000, query_timeout: 28000, idleTimeoutMillis: 30000,
   });
-  const {rows:[feed]} = await pool.query("SELECT leads,calls,available FROM public.pdc_lp_feed");
+  const {rows:[{ready}]} = await pool.query("SELECT to_regclass('public.pdc_lp_queues') IS NOT NULL AS ready");
+  const {rows:[feed]} = await pool.query(ready
+    ? "SELECT leads,calls,available FROM public.pdc_lp_queues"
+    : "SELECT leads,calls,available FROM public.pdc_lp_feed");
   if (!feed) throw new Error("Missing CFL state");
   return lpDataset(feed);
 }
@@ -18,7 +21,8 @@ export function lpDataset({leads, calls, available}) {
         !l.tags.every(t => typeof t === "string" && t.trim().toUpperCase() === "LP")) continue;
     const {id,name,phone,owner,stage,createdAt} = l;
     const workshops=(l.workshops || []).filter(w=>w?.id && w.name).map(({id,name})=>({id,name}));
-    byId.set(id,{id,name,phone,owner,stage,createdAt,workshops});
+    byId.set(id,{id,name,phone,owner,stage,createdAt,workshops,doNotCall:l.doNotCall===true,
+      reminders:Array.isArray(l.reminders) ? l.reminders.filter(t=>typeof t==="string" && Number.isFinite(Date.parse(t))).sort((a,b)=>Date.parse(a)-Date.parse(b)) : null});
   }
   for (const c of calls ?? []) {
     if (!byId.has(c.leadId) || !Number.isFinite(Date.parse(c.startedAt))) continue;
@@ -28,7 +32,7 @@ export function lpDataset({leads, calls, available}) {
     const key = c.id ? JSON.stringify([c.actorId,c.id]) : c.event;
     const {leadId,actor,startedAt,outcome} = c;
     const connected = c.connected === true;
-    log.set(key,{leadId,actor,startedAt,outcome,connected,
+    log.set(key,{leadId,actor,startedAt,outcome,connected,direction:c.direction,
       duration: connected && Number.isFinite(c.duration) ? Math.max(0,c.duration) : 0});
   }
   return {leads:[...byId.values()],calls:available ? [...log.values()] : null};
@@ -53,13 +57,33 @@ export function lpReports(feed) {
     groups.set(serviceId,{id:serviceId,name:service});
     return {
     id:l.id, name:l.name || "Unnamed lead",phone:l.phone || "",assignedTo:person(l.owner),
+    reminders:l.reminders,doNotCall:l.doNotCall,
     createdAt:l.createdAt,stage:stages[l.stage] || l.stage || "New",source:"CFL",service,serviceId
     };
   });
   const calls = feed.calls.map(c=>({
     actorId:person(c.actor),actorName:c.actor || "Unassigned",leadId:c.leadId,
-    createdAt:c.startedAt,durationSeconds:c.duration,notes:c.outcome || "",
+    direction:c.direction,createdAt:c.startedAt,durationSeconds:c.duration,notes:c.outcome || "",
     outcome:c.connected ? "Connected" : ({"NO_ANSWER":"No Answer","SWITCHED_OFF":"Switched Off","WRONG_NUMBER":"Invalid Number"}[c.outcome] || "Not connected")
   }));
+  const connected=new Map();
+  const phone=new Map(leads.map(l=>[l.id,String(l.phone).replace(/\D/g,"").replace(/^91(?=\d{10}$)/,"")||l.id]));
+  const streak=new Map();
+  for (const c of [...calls].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt))) {
+    const key=phone.get(c.leadId), at=Date.parse(c.createdAt);
+    if (c.outcome==="Connected") connected.set(key,at);
+    else if (c.direction==="INCOMING" || c.notes==="MISSED") continue;
+    else if (["NO_ANSWER","NOT_CONNECTED","NOT_CONTACTED","RINGING"].includes(c.notes.toUpperCase())) {
+      streak.set(key,{first:streak.get(key)?.first ?? at,last:at});
+      continue;
+    }
+    streak.delete(key);
+  }
+  for(const l of leads) {
+    const key=phone.get(l.id);
+    l.reminders=l.reminders?.filter(t=>Date.parse(t)>(connected.get(key) ?? -Infinity)) ?? null;
+    l.followUpAt=l.reminders?.[0];
+    if (!l.doNotCall && !["Purchased","Not Interested"].includes(l.stage)) l.ringing=streak.get(key);
+  }
   return {leads,calls,users:[...people.values()],services:[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name)),sales:[],activities:[],lp:true};
 }

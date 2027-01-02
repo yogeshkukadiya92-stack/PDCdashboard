@@ -642,8 +642,8 @@ input.sales-month {
 .sales-stat :is(span,small) { font-size: inherit; color: #56635d; }
 .sales-stat small { font-size: 12px; }
 .sales-stat strong { font-size: 20px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.sales-stat:is([data-sales-key="pendingLeads"],[data-sales-key="pendingPayment"]) { padding: 9px 10px; background: #fcecec; color: #b42327; }
-.sales-stat[data-sales-key="newLeads"] { padding: 9px 10px; background: #eaf2ff; color: #204fc4; }
+.sales-stat:is([data-sales-key="dueLeads"],[data-sales-key="dueReminders"],[data-sales-key="pendingLeads"],[data-sales-key="pendingPayment"]) { padding: 9px 10px; background: #fcecec; color: #b42327; }
+.sales-stat[data-sales-key="freshLeads"],.sales-stat[data-sales-key="scheduledReminders"],.sales-stat[data-sales-key="newLeads"] { padding: 9px 10px; background: #eaf2ff; color: #204fc4; }
 .sales-stat[data-sales-key="highlyInterested"] { color: #93441a; }
 .sales-stat[data-sales-key="overdueFollowups"] { color: #cb3034; }
 .sales-stat[data-sales-key="completedFollowups"] { color: #107346; }

@@ -37,3 +37,27 @@ test("LP workshops retain distinct leads, grouped origins and call attribution",
   assert.equal(d.leads[2].serviceId,d.leads[3].serviceId);
   assert.match(d.leads[4].service,/unavailable/);
 });
+
+test("CallFlow queues use 4 hours, distinct reminders and three IST retry days",async()=>{
+  const {lpReports}=await import("../cfl-lp.js");
+  const {salesSummary}=await import("../sales-summary.js");
+  const now="2027-01-03T10:00:00Z";
+  const leads=["06:00","06:01"].map((time,i)=>({id:String(i),tags:["LP"],phone:"99"+i,
+    createdAt:"2027-01-03T"+time+":00Z",reminders:[now,now,"2027-01-05T00:00:00Z"]}));
+  leads[0].createdAt="2027-01-01T00:00:00Z";
+  leads.push({...leads[1],id:"2",phone:"992",createdAt:"2027-01-03T06:00:00Z"});
+  const calls=[{id:"a",leadId:"0",startedAt:"2027-01-01T09:00:00Z",outcome:"NO_ANSWER"}];
+  const report=()=>salesSummary(lpReports(lpDataset({leads,calls,available:true})),{now});
+  assert.deepEqual(report().groups.dueLeads,["0","2"]);
+  assert.deepEqual(report().groups.freshLeads,["1"]);
+  assert.equal(report().totalLeads,3);
+  assert.equal(report().dueReminders,3);
+  assert.equal(report().scheduledReminders,3);
+  assert.equal(report().ringing,1);
+  calls.push({...calls[0],id:"b",startedAt:now});
+  assert.equal(report().ringing,0);
+  calls[1].connected=true;
+  assert.equal(report().dueReminders,2);
+  delete leads[0].reminders;
+  assert.equal(report().dueReminders,null);
+});

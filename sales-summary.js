@@ -87,7 +87,7 @@ function rows(table, showBooked = false) {
 }
 
 export function salesSummary(
-  { user, users = [], services = [], leads = [], calls = [], sales = [], completedFollowups },
+  { lp, user, users = [], services = [], leads = [], calls = [], sales = [], completedFollowups },
   { from = "", to = "", monthly = false, filterByCreation = monthly, owner = "", service = "", now = new Date() } = {},
 ) {
   // Inclusive calendar dates in India. Unbounded reports include all recorded activity.
@@ -140,10 +140,29 @@ export function salesSummary(
   const saleByLead = new Map(sales.map(s => [s.leadId, s]));
   const attempted = new Set(calls.map(c => c.leadId));
   const reached = new Set(calls.filter(c => c.outcome === "Connected").map(c => c.leadId));
+  const queues=lp ? {dueLeads:[],freshLeads:[],dueReminders:[],scheduledReminders:[],totalLeads:[],ringing:[]} : null;
+  const istDay=t=>Math.floor((t+19800000)/86400000);
   const asOf = new Date(now).getTime();
   for (const lead of leads) {
     if (!matches(lead.assignedTo, lead.serviceId)) continue;
     const createdInPeriod = inPeriod(lead.createdAt);
+    if (queues) {
+      if (createdInPeriod) {
+        queues.totalLeads.push(lead.id);
+        if (Date.parse(lead.createdAt)<=asOf-4*3600000) queues.dueLeads.push(lead.id);
+        else if (Date.parse(lead.createdAt)<=asOf) queues.freshLeads.push(lead.id);
+      }
+      for (const t of lead.reminders || []) {
+        if (!inPeriod(t)) continue;
+        const list=Date.parse(t)<=asOf ? queues.dueReminders : queues.scheduledReminders;
+        if (list.at(-1)!==lead.id) list.push(lead.id);
+      }
+      const r=lead.ringing;
+      if (r && r.last<=asOf && !(Date.parse(lead.createdAt)>r.last) && (inPeriod(asOf)||inPeriod(r.last))) {
+        const day=istDay(asOf)-istDay(r.first)+1;
+        if (day<3 || (day===3 && istDay(r.last)!==istDay(asOf))) queues.ringing.push(lead.id);
+      }
+    }
     if (filterByCreation && !createdInPeriod) continue;
     const rep = person(lead.assignedTo);
     if (createdInPeriod) {
@@ -207,7 +226,14 @@ export function salesSummary(
   }
   Object.assign(groups, leadGroups(totals, true));
 
+  const counts={};
+  if (queues) {
+    Object.assign(groups,queues);
+    for(const [key,items] of Object.entries(queues)) counts[key]=items.length;
+    if(leads.some(l=>!l.reminders)) counts.dueReminders=counts.scheduledReminders=null;
+  }
   return {
+    ...counts,
     pendingLeads: groups.pendingLeads.length,
     newLeads: groups.newLeads.length,
     contactedLeads: groups.contactedLeads.length,

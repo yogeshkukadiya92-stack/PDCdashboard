@@ -177,7 +177,7 @@
         control.innerHTML = options(names, selected);
       }
       const canSeeCRM = canView("crm"), canSeeReports = canView("sales-reports");
-      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js?v=custom2");
+      if (canSeeCRM || canSeeReports) salesOverview ||= await import("./sales-overview.js?v=queues1");
       permissions();
       render();
       if (canSeeCRM || canSeeReports) renderCRM();
@@ -270,7 +270,7 @@
       <button type="button" data-crm="source-lp" aria-pressed="${active}">CFL · LP only</button>
       <button type="button" data-crm="source-pdc" aria-pressed="${!active}">PDC records</button>
       ${active ? button("reload-lp","Refresh CFL") + '<small data-lp-status role="status">'+e(lpStatus())+'</small>' : ""}
-      ${active ? "<small>Read only · LP leads and calls · Payment and follow-up data unavailable</small>" : ""}
+      ${active ? `<small>Read only · LP leads and calls · Payment data unavailable${lp?.leads.some(l=>!l.reminders) ? " · Follow-ups unavailable" : ""}</small>` : ""}
     </div>`;
   }
   function waitingLP(el) {

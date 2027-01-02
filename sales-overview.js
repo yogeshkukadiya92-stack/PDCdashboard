@@ -1,4 +1,4 @@
-import {salesSummary, salesMonthRange, statusOf} from "./sales-summary.js?v=daily1";
+import {salesSummary, salesMonthRange, statusOf} from "./sales-summary.js?v=queues1";
 
 const statusTypes = [
   ["pending", "Pending – Never Contacted", "No call attempt or contact has been recorded."],
@@ -28,13 +28,18 @@ const sections = [
   ["Follow-up Management", ["completedFollowups","overdueFollowups"]],
   ["Sales & Payment", ["convertedClients","bookedRevenue","amountReceived","pendingPayment"]],
 ];
+const lpKeys=["dueLeads","freshLeads","dueReminders","scheduledReminders","totalLeads","ringing"];
 const labels = {
+  dueLeads:"Due Leads",freshLeads:"Leads",dueReminders:"Due Follow-up",scheduledReminders:"Follow-up",totalLeads:"Total Leads",ringing:"Ringing",
   pendingLeads:"Pending Leads", newLeads:"New Leads", contactedLeads:"Contacted Leads", highlyInterested:"Highly Interested",
   totalCalls:"Total Calls", connectedCalls:"Connected Calls", talkSeconds:"Total Talk Time", connectionRate:"Call Connection Rate",
   completedFollowups:"Completed Follow-ups", overdueFollowups:"Overdue Follow-ups", convertedClients:"Converted Clients",
   bookedRevenue:"Booked Revenue", amountReceived:"Amount Received", pendingPayment:"Pending Payment",
 };
 const descriptions = {
+  dueLeads:"Created at least 4 hours ago",freshLeads:"Created within 4 hours",
+  dueReminders:"Pending reminders due now or earlier",scheduledReminders:"Upcoming reminders",
+  totalLeads:"All leads created in the selected period",ringing:"Unanswered calls in the three-day retry window",
   pendingLeads:"Open leads with no recorded contact attempt.",
   newLeads:"Leads created in the selected period.",
   contactedLeads:"Leads with a connected call or a stage indicating contact.",
@@ -244,7 +249,7 @@ export function mountSalesOverview(root,state,ui,onGroup,onPeriodChange=()=>{}) 
     const statuses=report.breakdown.status.map(({key,ids})=>({
       id:key,name:statusTypes.find(([id])=>id===key)[1],ids,
     }));
-    onGroup(label,ids,move,statuses,drill,periodLabel ? report.groups.newLeads : null,periodLabel);
+    onGroup(label,ids,move,statuses,drill,periodLabel && !["dueReminders","scheduledReminders","ringing"].includes(ui.key) ? report.groups.newLeads : null,periodLabel);
   }
   function render(keepToolbar=false) {
     drills.length=0;
@@ -254,8 +259,8 @@ export function mountSalesOverview(root,state,ui,onGroup,onPeriodChange=()=>{}) 
       ui.period==="custom" ? dates : periods[ui.period]+" · "+dates;
     report=salesSummary(state,{...range,filterByCreation:!!periodLabel,owner:ui.owner});
     const metric = key=>{
-      const enabled=report.groups?.[key]?.length;
-      const description=key==="pendingLeads"?"Not yet contacted":key==="newLeads"?"Received in selected period":
+      const enabled=report[key]!=null && report.groups?.[key]?.length;
+      const description=lpKeys.includes(key) ? (report[key]==null ? "Unavailable in CFL feed" : descriptions[key]) : key==="pendingLeads"?"Not yet contacted":key==="newLeads"?"Received in selected period":
         key==="completedFollowups" && report[key]==null ? "Not tracked in PDC" : "";
       const tag=enabled?"button":"div";
       const action=enabled?`type="button" aria-pressed="${ui.key===key}" aria-controls="crmLeadRows"`:"";
@@ -298,13 +303,15 @@ export function mountSalesOverview(root,state,ui,onGroup,onPeriodChange=()=>{}) 
       if (ui.month) bindMonthInput(root.querySelector("#salesMonth"),ui,()=>{ render(true); onPeriodChange(); });
     }
     root.querySelector(".sales-results").innerHTML=`<div class="sales-sections">${sections.filter(([label])=>!state.lp || !["Sales & Payment","Follow-up Management"].includes(label)).map(([heading,keys])=>`
-        <section class="sales-block"><h3>${heading}</h3><div class="sales-grid">${keys.map(metric).join("")}</div></section>
+        <section class="sales-block"><h3>${heading}</h3><div class="sales-grid">${(state.lp && heading==="Lead Management" ? lpKeys : keys).map(metric).join("")}</div></section>
       `).join("")}</div>
       <details class="crm-help"><summary>How these figures are calculated</summary>
+        ${state.lp ? `<p>Due Leads are at least four hours old. Leads are newer. Total Leads includes both. The period uses creation dates for leads and reminder dates for follow-ups. A lead can have both a due and an upcoming reminder. A connected call clears earlier reminders.</p>
+        <p>Ringing includes unanswered calls until the third day's attempt or the end of that day (IST). The period must include today or the latest attempt. Select a count to see matching leads.</p>` : `
         <p>${periodLabel ? "Status and overdue follow-ups cover leads created in the selected period. Calls, completed follow-ups and confirmed purchases use their own dates, including activity on older leads." :
           "Lead status and overdue follow-ups reflect the current workload. The period covers new leads, call attempts and confirmed purchases."} Talk time uses recorded connected calls. Buyers are counted once per mobile number. Payments include all receipts for purchases confirmed in this period.</p>
         <p>Select a status or any number in the tables to see matching leads. Each lead appears once, even after multiple calls. Each lead has one current status. Unsuccessful attempts are listed under Not Connected, deferred leads under Decision Pending and purchases awaiting approval under Payment Pending.</p>
-        <p>Product and source reports count new leads and confirmed conversions in the period. A buyer may convert for several products but counts once in the total. ${"PDC stores the next follow-up date only, so completed follow-ups show a dash."}</p></details>
+        <p>Product and source reports count new leads and confirmed conversions in the period. A buyer may convert for several products but counts once in the total. ${"PDC stores the next follow-up date only, so completed follow-ups show a dash."}</p>`}</details>
       ${breakdownPanels(report,ui.status,drills,periodLabel,state.lp)}`;
     updateSelection();
   }
